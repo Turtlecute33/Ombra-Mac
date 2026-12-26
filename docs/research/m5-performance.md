@@ -383,16 +383,30 @@ In the background class ChaCha20 needs about 3800 ns for a message, not 740 ns.
 Implication for Ombra Mac: never use `Background` or `Adaptive`. The utility class is good on an idle Mac, but it must wait when other programs are busy.
 Verified: raw output read. It is one run for each limit, and the limit also slowed the test relay. So "27 % less download" is an example, not a measured loss of the client.
 
-### PF-19: The QoS class needs no code at the start.
+### PF-19: The data thread needs the class `USER_INITIATED`.
 Evidence:
 - `sys/qos.h`: a thread without a class gets `QOS_CLASS_DEFAULT`. `USER_INTERACTIVE` is "not an energy-efficient QOS class to use for large tasks".
 - Apple: the system uses the QoS class to select P or E cores ([Apple](https://developer.apple.com/news/?id=vk3m204o)).
 - A thread that waits in `kevent` uses no CPU, so a high class costs nothing at idle.
 
-Implication for Ombra Mac: use `ProcessType` only. The lab uses `USER_INTERACTIVE`, so the lab numbers are the best case.
+Measured on 2026-12-25 (estimates, lab, runs of 3 s in turn, ten busy threads beside it, the client thread at priority 31 or 37):
+
+| Load, runs for each side | Case | Priority 31 | Priority 37 |
+|---|---|---|---|
+| none, 3 | upload max | 1766 to 1781 Mbit/s | 1782 to 1797 Mbit/s |
+| 31 (no class, as a build in a terminal), 5 | download 100, ping p95 | 4.6 to 8.0 ms | 2.4 to 2.5 ms |
+| 31, 5 | upload max | 1005 to 1172 Mbit/s, ping p95 9.3 to 13.7 ms | 1106 to 1181 Mbit/s, ping p95 7.5 to 8.4 ms |
+| 37 (`USER_INITIATED`), 3 | download 100 | 35 to 62 Mbit/s, ping p95 398 to 590 ms | 100 Mbit/s, ping p95 2.4 to 2.6 ms |
+| 37, 3 | upload max | 30 to 48 Mbit/s | 1260 to 1304 Mbit/s |
+
+- XNU holds a daemon at `USER_INITIATED` at most, priority 37, and a child of a terminal at 31 (`osfmk/kern/task_policy.c`, `tep_qos_ceiling`). So `USER_INTERACTIVE` gives a daemon no more, and the lab always ran at 31. The lab sets the priority with `LAB_CLIENT_PRIORITY`.
+- The energy for the same packets is equal at 31 and 37 on an idle Mac (`ri_energy_nj`, 3 runs).
+- The holder of a `pthread` mutex gets the priority of the thread that waits for it. So the main thread at 31 does not hold the data thread back.
+
+Implication for Ombra Mac: `ProcessType` and `USER_INITIATED` for the data thread only.
 Corrected: this needs `ProcessType` = `Interactive` first. Under the clamp of PF-17, `pthread_set_qos_class_self_np` cannot raise the class.
 Verified: `sys/qos.h` and the Apple page were read. The page says that the QoS class influences the choice of the core; it does not promise a core.
-VERIFY (owner): with a full `cargo build` in the background, compare the ping p99 with `QOS_CLASS_DEFAULT` and with `USER_INITIATED` (`pthread_set_qos_class_self_np` in `on_thread_start`, 3 lines). Keep it only with a gain.
+VERIFY (owner): `ombrad.log` has `data thread priority=37`, and `ps -M -p $(pgrep app.ombra.mac.d)` shows one thread at 37 and the others at 31. Then the ping with a full `cargo build` in the background, before and after.
 
 ### PF-20: Idle cost is one wakeup each second. App Nap is for apps.
 Evidence:
@@ -411,8 +425,10 @@ Evidence:
 - quinn uses timers of a few milliseconds for the ACK delay, the pacing and the loss detection.
 - Test in a terminal: a `kevent` wait of 1 ms comes 0.13 ms late in each QoS class and under the utility limit. So the class alone is not the problem. A job of launchd was not tested, because this review must not load one.
 
-Implication for Ombra Mac: do not set `LegacyTimers` at the start. It costs energy.
-VERIFY (owner): in the installed daemon, log how late a 1 ms timer comes (p50, p99). If the p99 is above about 1 ms, compare with `LegacyTimers`.
+- Closed on 2026-12-25. `xpcproxy` sets the latency tier 3 for each job without `LegacyTimers` (disassembly). With this tier a `nanosleep` of 1 ms comes 7 ms late (p50). But the tier did not survive the `exec` of a test program that makes the same two calls, and a `kevent` timeout, the only timer of tokio, does not use the tier or the class: it comes 1/8 of its length late, at most 1 ms, and 1/4 and 2 ms while nobody uses the Mac (measured, and `kqueue_scan` in XNU).
+- An exact timer (`EVFILT_TIMER` with `NOTE_CRITICAL`) in place of the timers of tokio gave 0.2 ms at the ping p50 and p95 of a 100 Mbit/s download, for 4 % more CPU and 16 % more small packets. Not worth the code.
+
+Implication for Ombra Mac: no `LegacyTimers`.
 
 ---
 
@@ -526,7 +542,7 @@ Rejected:
 2. How large is the gain of PF-4 on Wi-Fi with a real relay? Does flow control (PF-25) help or hurt there? Owner test.
 3. Which cipher suite does the real relay select? Owner test.
 4. Does the relay ask for fewer ACKs (`frame_rx.ack_frequency`)? This is still open from the Android project.
-5. Do the joined timers of launchd disturb the ACK and pacing timers (PF-30)? Owner test after the install.
+5. Closed: the joined timers of launchd do not reach the timers of tokio (PF-30).
 
 Closed by the second review: how much of PF-4 stays with the public `sendmsg` only (all of it up, half down). The question about private system calls is no longer necessary: their gain is about 2.5 %.
 

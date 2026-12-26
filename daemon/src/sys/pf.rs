@@ -436,7 +436,8 @@ fn reap(child: &mut Child, deadline: Instant) -> io::Result<Option<i32>> {
         if Instant::now() >= deadline {
             return Err(errno(libc::ETIMEDOUT));
         }
-        thread::sleep(Duration::from_millis(1));
+        // The child closed its pipes and ends in about 0.1 ms. A lock and a device change have about 15 runs.
+        thread::sleep(Duration::from_micros(100));
     }
 }
 

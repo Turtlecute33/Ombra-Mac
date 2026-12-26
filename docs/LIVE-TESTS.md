@@ -577,8 +577,7 @@ that your hosting provider rules allow.", the table does not know the relay or t
 ## Platform assumptions (DESIGN §15)
 
 A wrong assumption has a behaviour at run time (DESIGN §6.17). This table has the change of the design. If the log and the tests do
-not explain a fault, take the one step that is necessary from the root probe. It is in the copy of the first version, the folder
-`Ombra-Mac-m0-base` next to this repo.
+not explain a fault, write a small root test for the one step that is necessary. The root probe of M0 is deleted (N11).
 
 | ID | Assumption | A fault shows in | Change of the design |
 |---|---|---|---|

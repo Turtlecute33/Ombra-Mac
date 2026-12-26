@@ -32,6 +32,13 @@ pub struct Phys {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Key([String; 4]);
 
+impl Key {
+    /// `last` is the same service, address and router, and it had no signature yet.
+    fn only_adds_signature(&self, last: &Self) -> bool {
+        last.0[3].is_empty() && self.0[..3] == last.0[..3]
+    }
+}
+
 #[cfg(test)]
 impl Key {
     /// The network number `n` of a test. The same number gives an equal key.
@@ -46,7 +53,8 @@ impl fmt::Debug for Key {
     }
 }
 
-/// The network generation, `network_handle` of the core. It goes up when the key differs from the last key.
+/// The network generation, `network_handle` of the core. It goes up when the key differs from the last key. A signature that comes
+/// after the address is no other network: macOS adds it later, and the tunnel must not move two times for one change.
 #[derive(Default)]
 pub struct Generation {
     number: u64,
@@ -59,8 +67,14 @@ impl Generation {
         if let Some(phys) = phys
             && self.last.as_ref() != Some(&phys.key)
         {
-            self.number += 1;
+            if !self.last.as_ref().is_some_and(|last| phys.key.only_adds_signature(last)) {
+                self.number += 1;
+            }
             self.last = Some(phys.key.clone());
+        }
+        // A network that went away before its signature came: the next one with the same address can be another network.
+        if phys.is_none() && self.last.as_ref().is_some_and(|last| last.0[3].is_empty()) {
+            self.last = None;
         }
         self.number
     }
@@ -120,7 +134,11 @@ fn watched() -> ([String; 6], &'static str) {
     ([SETUP.to_owned(), GLOBAL.to_owned(), INTERFACES.to_owned(), v4, v6, dns], SERVICES)
 }
 
-/// Calls `changed` on `queue` 250 ms after a change of the network, of the list of interfaces or of one of our DNS keys. It
+/// The time between the first key of a change and the call for it. The tunnel moves to the new network only after it, so it must be
+/// short. The keys of one change come some milliseconds apart: up to 65 ms in the system log of 2026-12-25 (one wake).
+const DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// Calls `changed` on `queue` 100 ms after a change of the network, of the list of interfaces or of one of our DNS keys. It
 /// also does this if the snapshot is the same. It runs until the process ends. It gives no first snapshot: the caller uses
 /// `read` for this, after `watch`, so that no change is lost between the two.
 ///
@@ -130,7 +148,7 @@ fn watched() -> ([String; 6], &'static str) {
 /// the network, so the last state stays. The debounce is in `cf::watch`, so the caller needs none.
 pub fn watch(queue: Queue, changed: impl Fn(Snapshot) + Send + 'static) -> Result<(), Error> {
     let (keys, pattern) = watched();
-    cf::watch(&keys.each_ref().map(String::as_str), &[pattern], queue, Duration::from_millis(250), move |store| {
+    cf::watch(&keys.each_ref().map(String::as_str), &[pattern], queue, DEBOUNCE, move |store| {
         if let Ok(snapshot) = read(store) {
             changed(snapshot);
         }
@@ -330,12 +348,23 @@ mod tests {
             set_service(&mut snapshot, "ETHERNET", what, value);
             assert_eq!(generation.update(chosen(&snapshot).as_ref()), number, "{what}");
         }
+        // The signature comes after the address: the same network. Then another signature.
+        for (signature, number) in [("late-signature", 4), ("other-signature", 5)] {
+            set_service(&mut snapshot, "ETHERNET", "NetworkSignature", Some(signature.into()));
+            assert_eq!(generation.update(chosen(&snapshot).as_ref()), number, "{signature}");
+        }
+        // It went away before its signature came: the next one can be another network with the same address.
+        set_service(&mut snapshot, "ETHERNET", "NetworkSignature", None);
+        assert_eq!(generation.update(chosen(&snapshot).as_ref()), 6);
+        assert_eq!(generation.update(None), 6);
+        set_service(&mut snapshot, "ETHERNET", "NetworkSignature", Some("another-network".into()));
+        assert_eq!(generation.update(chosen(&snapshot).as_ref()), 7);
         // Another service, and a loss before the way back.
         set_order(&mut snapshot, &["WIFI", "ETHERNET", "VPN"]);
-        assert_eq!(generation.update(chosen(&snapshot).as_ref()), 5);
-        assert_eq!(generation.update(None), 5);
+        assert_eq!(generation.update(chosen(&snapshot).as_ref()), 8);
+        assert_eq!(generation.update(None), 8);
         set_order(&mut snapshot, &["ETHERNET", "WIFI", "VPN"]);
-        assert_eq!(generation.update(chosen(&snapshot).as_ref()), 6);
+        assert_eq!(generation.update(chosen(&snapshot).as_ref()), 9);
     }
 
     #[test]
@@ -362,7 +391,7 @@ mod tests {
         }
     }
 
-    /// The last snapshot is up to 250 ms old, so it can name the service that the daemon withdrew.
+    /// The last snapshot is up to 100 ms old, so it can name the service that the daemon withdrew.
     #[test]
     fn after_a_disconnect_our_old_entry_is_no_other_vpn_but_a_vpn_with_our_number_is() {
         let ours = format!("State:/Network/Service/{OURS}/IPv4");

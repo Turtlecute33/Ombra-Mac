@@ -96,7 +96,7 @@ Older owner questions: D1 (local network blocked) is replaced by E4. D2 is done 
 |---|---|---|
 | `pfctl` process (MT-20) or `/dev/pf` ioctls (MP-15) | `pfctl`, see §5.7.1 | A wrong private struct is a silent failure |
 | Tunnel state at start: from the core (CB-2) or from the daemon | The daemon. Always `force_init_inactive = true` | One owner of the wish (F6) |
-| Wait 5 s before "no network" (MT-29) or no wait (CB-11) | No wait. Only a 250 ms debounce | The core already waits 5 s (P50) |
+| Wait 5 s before "no network" (MT-29) or no wait (CB-11) | No wait. Only a 100 ms debounce | The core already waits 5 s (P50) |
 | Encrypt `config.json` (CB-13, LS-24, OP-14) or not (MP-19) | Not | F8 |
 | Pin the client by certificate (MC-8) or by `cdhash` (MP-24) | `cdhash` | No old version passes, and it needs no extra sandbox rule |
 | `recvmsg_x` on `utun` (MT-3) or `read` (PF-14) | `read` and `writev` | F3 |
@@ -224,7 +224,7 @@ The daemon holds the account number, the API token and the WireGuard key. The ap
 | Thread | Work | Rule |
 |---|---|---|
 | main | `Control`: commands, events, timers, all calls that need root | Can block: some milliseconds as a rule, up to about 2 s in a lock, and up to about 15 s if `pfctl` hangs (§5.7.1). It never runs packet code |
-| tokio worker (1) | The core, the `utun` reader, the `utun` writes, API calls | Must not block. No `pfctl`, no route call |
+| tokio worker (1) | The core, the `utun` reader, the `utun` writes, API calls | Must not block. No `pfctl`, no route call. It has the class `USER_INITIATED` (priority 37), all other threads stay at 31 (PF-19) |
 | `app.ombra.mac.events` (serial dispatch queue) | Callbacks of XPC, SystemConfiguration, IOKit | Only copies data and sends one message to main. One exception: the end of the XPC listener ends the process there (§5.2 step 5) |
 | core threads | Config writer, name lookups | Owned by the core |
 
@@ -551,7 +551,7 @@ Below, `cs` means a function of `ClientStateHandle` through `Manager::run_on_cli
 | Command (§7.4) | Core calls | The daemon itself |
 |---|---|---|
 | `hello` | none | the last state and both lists |
-| `connect` | `cs.set_tunnel_target_state(Some(args), Some(true))`, then `cs.refresh_os_network_config()`. The same target again: `tunnel_state::retry_connect_now()` | §6.3 |
+| `connect` | From the phase `off`: `cs.forget_api_connections()` (§6.3). Then `cs.set_tunnel_target_state(Some(args), Some(true))`, then `cs.refresh_os_network_config()`. The same target again: `tunnel_state::retry_connect_now()` | §6.3 |
 | `disconnect` | `cs.set_tunnel_target_state(None, Some(false))` | §6.7 |
 | `login` | `Manager::login(AccountId::from_string_unchecked(number), true)`, then as `refresh` for both | 65 s limit, the user of the account (§5.9), settings push |
 | `logout` | `Manager::logout()` in a blocking thread, because it writes the disk before it returns, then `cs.set_in_new_account_flow(false)` | disconnect first, reset of the settings and of the user (§5.9), settings push |
@@ -630,7 +630,7 @@ The core is not edited in this repo (E8). Each row needs a change in the Ombra r
 |---|---|---|
 | C1, EX-146 | Cargo feature `relay-pq`, off by default: `quicwg.rs`, `rustls_config` uses `rustls::crypto::aws_lc_rs::default_provider()`, else `ring`. A loopback test reads the group `X25519MLKEM768` (UD-3) | X25519. The README says it |
 | EX-145 | Port upstream `51a4a42` (`mullvad_ephemeral_peer/`, `userspace_tcp*`, `switch_peer`) (UD-4) | No option in the app |
-| EX-140 | A macOS list in `ICMP_ERRNOS`, `quicwg.rs:1067-1068` | Such an error in Speed mode gives a short reconnect |
+| EX-140 | A macOS list in `ICMP_ERRNOS`, `quicwg.rs:1141-1142` | Such an error in Speed mode gives a short reconnect |
 | EX-201 | `obscuravpn-api` at `f7578b5` (60 s for the proof of work), with its new error kinds (UD-6) | `rateLimited` can show at account creation. A new try helps |
 | C2 | Cargo feature `connected-udp`: a connected QUIC socket with the protections of §11.2 | Only with a measured gain |
 
@@ -653,8 +653,9 @@ The core is not edited in this repo (E8). Each row needs a change in the Ombra r
 **Reader.** One tokio task with `AsyncFd`. It is the logic of `android/tunnel.rs` in the core (P4, P24):
 - One batch has 100 reads at most, as many as the `PacketBuffer` of the core holds. It ends sooner if the device is empty. The limit counts reads and not packets, so that a flood of foreign packets cannot hold the one worker. Each read includes the 4-byte header.
 - Take the slice from byte 4. Drop the packet if its source is not the tunnel address: `keep(packet, v4, v6)` reads bytes 12 to 16 for IPv4 and 8 to 24 for IPv6. A short packet or another version is dropped.
+- Before each batch, ask `QuicWgConnPacketSender::room`. While the send queue of the tunnel holds 4 ms of data (at least 20 and at most 145 full-size packets), do not read, and look again each millisecond, with the sender of that time. A batch ends when it fills the room. The packets then wait in the queue of the interface (FQ-CoDel of macOS), where each flow has its own queue, a quiet flow goes first, and TCP slows down with no lost packet. Handshakes, keepalives and liveness probes go directly to the core and never wait here (core patch P60).
 - Give the batch to `QuicWgConnPacketSender::send` one time. If the device is not empty then, yield.
-- The sender is behind a mutex, which the reader takes one time for each batch. The two addresses are values of the reader, because a live device never changes them (§5.3.5).
+- The sender is behind a mutex, which the reader takes two times for each batch: for the room and for the send. The two addresses are values of the reader, because a live device never changes them (§5.3.5).
 - The MTU of the device is the one of the config: 1280, or up to 1420 in Speed mode.
 - `EAGAIN`, `EINTR` and `ENOBUFS` do not end the reader. After the last two it gives its batch and yields, and then reads again. Each other error and a read of 0 bytes end it and send `ReaderEnded` to `Control`.
 
@@ -861,10 +862,10 @@ If test 1, 2 or 3 fails:
 An exit could send 20 packets that nobody asked for before it answers one time. Then this Mac has the protection of the official default until the next try. §9.1 says so. A filter for such packets would need a table of open flows in the data path, and the exit gains nothing without a second attacker on the local network.
 
 ### 5.8 Network and power monitor (`sys/monitor.rs`, `sys/power.rs`)
-- One `SCDynamicStore` with `SCDynamicStoreSetDispatchQueue` watches `State:/Network/Service/[^/]+/IPv4`, `State:/Network/Global/IPv4`, `Setup:/Network/Global/IPv4`, our three DNS keys, and `State:/Network/Interface`, whose list changes when a `utun` comes or goes. Debounce: 250 ms.
+- One `SCDynamicStore` with `SCDynamicStoreSetDispatchQueue` watches `State:/Network/Service/[^/]+/IPv4`, `State:/Network/Global/IPv4`, `Setup:/Network/Global/IPv4`, our three DNS keys, and `State:/Network/Interface`, whose list changes when a `utun` comes or goes. Debounce: 100 ms after the first key. macOS stores the keys of one change some milliseconds apart (65 ms in one wake), and the tunnel moves only after the debounce.
 - `choose(snapshot) -> Option<Phys>` uses only the snapshot and the index of the interface at this moment. It takes the first service of `ServiceOrder` that has `Addresses`, `Router` and an interface that does not start with `utun`, `ipsec` or `ppp`. It never uses `PrimaryInterface`: after the connect this is our utun (MT-28). `online` in the state means that `choose` gives a result. So PPPoE and a network with only IPv6 count as offline: the relay sockets are IPv4, and a `ppp` device can be another VPN. The text names IPv4 (XP-20).
 - `Phys` is the name, the index from `if_nametoindex`, and a key: service ID, first address, router, `NetworkSignature`.
-- Generation: a counter. It goes up when the key is different from the last key that was not empty. The value goes to `network_handle`, `mtu_hint` is `None`. No service gives `None` at once: the core itself waits 5 s before it gives up the tunnel (EX-175).
+- Generation: a counter. It goes up when the key is different from the last key that was not empty. A signature that comes after the address does not count: else one change moves the tunnel two times. The value goes to `network_handle`, `mtu_hint` is `None`. No service gives `None` at once: the core itself waits 5 s before it gives up the tunnel (EX-175).
 - `other_vpn(snapshot) -> bool`: in `State:/Network/Global/IPv4`, `PrimaryInterface` is a tunnel interface, and `PrimaryService` is not the ID of our DNS service (§5.6). The name of our device does not count: after our disconnect another VPN can get the same number (L7).
 - `is_ours(snapshot) -> bool`: `PrimaryService` is our ID.
 - Power: `IORegisterForSystemPower` with `IONotificationPortSetDispatchQueue`. For `kIOMessageCanSystemSleep` and `kIOMessageSystemWillSleep` the callback calls `IOAllowPowerChange` at once. `kIOMessageSystemHasPoweredOn` (`0xe0000300`) sends `Event::Wake`. [owner T7]
@@ -977,7 +978,7 @@ From the phase `off`:
    The app shows such an answer as a notice that ends at the next event (UI 4.3).
 2. Write `wanted`. On an error: reply `saveFailed`.
 3. `Machine::lock`. Strict mode without `ok`: the steps 1 to 3 of §6.7, reply `lockFailed`. Default mode: go on in each case.
-4. Set the tunnel active in the core and call `refresh_os_network_config`. Reply `ok`. Push the state.
+4. Tell the core to forget its connections to the service (P54): the flush of step 3 makes `pf` refuse them, and the first request would fail and cost 1 s. Set the tunnel active in the core and call `refresh_os_network_config`. Reply `ok`. Push the state.
 5. The core sends the placeholder config. `reconcile` makes the first device. Its packets are dropped, so internet traffic waits. Without a working lock, this starts here and not at step 3.
 6. The core runs the relay race, makes the tunnel and sends the real config. `reconcile` opens the device of the tunnel, then closes the first one, and sets the sender. Phase `connected`. The core stores the last used choice (BH-27).
 
@@ -990,7 +991,7 @@ While the wish is on, `connect` works in each phase, and it checks only the logi
 
 ### 6.5 Network change
 1. The monitor sees a new best service. It sends the new `NetworkInterface` with a new generation.
-2. The core moves a Stealth or Speed tunnel to a new socket (P4), or connects again for TCP/TLS. The exit address stays the same after a move.
+2. The core moves a Stealth or Speed tunnel to a new socket (P4), or connects again for TCP/TLS. The exit address stays the same after a move. The core sends no config for it (P56), so the tunnel does not wait for the checks of step 3.
 3. `Control` calls `Machine::set_interface`, which resets the test results, and runs the checks of §5.7.5. The rules name no physical interface, so they do not change. If §5.7.6 removed the rules on the network before, the full lock comes back here.
 
 - Wi-Fi to Wi-Fi: same `en0`, another key, so the generation goes up. Wi-Fi to Ethernet: another name and index.
@@ -998,7 +999,7 @@ While the wish is on, `connect` works in each phase, and it checks only the logi
 
 ### 6.6 Sleep and wake
 - Before sleep: permit the sleep at once. Change nothing. During sleep and dark wake: `pf` stays in the kernel (MT-25). [owner T7]
-- After wake: `Manager::wake()` on the runtime, then the checks of §5.7.5. The core finds a dead tunnel after 2 lost probes (CB-12), and a wait between tries ends at once.
+- After wake: `Manager::wake()` on the runtime, then the checks of §5.7.5. The core sends a probe each 250 ms until one has an answer, and finds a dead tunnel after 2 s (P55). A wait between tries ends at once.
 
 ### 6.7 Disconnect
 1. Delete `wanted`. An error does not stop the next steps. The reply is then `saveFailed`, if `unlockFailed` is not true too.
@@ -1646,6 +1647,7 @@ The choices of F9, plus: short `pf` rules with `quick`, and `keep state` for the
 No system change for an equal config (§5.3.5). The state comes by push. The release profile of the core (PF-10).
 
 - `ProcessType` Interactive is necessary: without it, launchd holds the job at utility priority (PF-17).
+- The data thread has the class `USER_INITIATED`. Without it, programs that use all cores delay the packets by some milliseconds, and by some 100 ms if they have this class themselves (PF-19). The line `data thread` of `ombrad.log` must have `priority=37`.
 - One thread carries about 1.8 Gbit/s up and 1.5 Gbit/s down in the lab, without `utun` and `pf` (PF-1, estimate).
 - Idle target, connected and with no window: 2 to 3 wakeups each second (estimate). One of them is `traffic` for the arrows of the icon (EX-37). It stops when the display sleeps. The 5 s look adds 0.2 and starts `pfctl` two times (about 8 ms, estimate).
 - In default mode, each packet of the local network walks the rules, because they keep no state (N1). T11 measures the cost for a large copy to a file server.
@@ -1657,11 +1659,9 @@ No system change for an equal config (§5.3.5). The state comes by push. The rel
 | C2: `connect()` on the QUIC socket after the relay race | 40 % less CPU for each GB up, 9 % down | All three protections: `ENOBUFS` becomes `WouldBlock` (PF-25). Receive errors never stop the endpoint, and send errors never end the connection (PF-26). The generation number makes a new socket at an address change (PF-27, done by §5.8) |
 | `max_transmit_segments` = 10 with a public send loop | 4 to 6 % | With C2 |
 | Writer thread for `utun` | Not known | T11 |
-| Other pending value: 1, 16, 64 | Not known | T11. Keep the smallest value that gives the gain |
-| QoS class `USER_INITIATED` | Ping under load | With a full CPU load |
-| `LegacyTimers` | Timer accuracy | Only if T11 shows a ping under load that is worse than the official app (PF-30) |
+| Other pending value: 1, 16, 64 | With a full tunnel (P60) these packets wait in one line, also a ping: 13 ms at 50 Mbit/s with 64, 1.6 ms at 400 Mbit/s | T11: speed and CPU with 16 and 64. A small value costs more wakeups of the kernel |
 
-Rejected with a measurement: CPU flags, private batch calls, PGO, another cipher order, another allocator (PF section 8).
+Rejected with a measurement: CPU flags, private batch calls, PGO, another cipher order, another allocator (PF section 8), `LegacyTimers` and exact timers (PF-30).
 
 ### 11.3 How to measure
 - **Lab** (no root): `scripts/lab.zsh ab <ref> 5 lab::bench::bench_padding` in the Ombra repo. It compares two builds of the core. It has no utun and no `pf`.
@@ -1808,7 +1808,7 @@ The release has a check list: each "the README says" of this document is in the 
 
 ## 14. Tests
 ### 14.1 Rust unit tests (no root, no network)
-425 tests. The name of each test is a sentence that says what it proves.
+429 tests. The name of each test is a sentence that says what it proves.
 
 | Module | Tests |
 |---|---|
@@ -1871,7 +1871,7 @@ That file is the source: the first install, then T1 to T29 (there is no T12), ea
 Each action with root, each real relay, login, account creation, speed on a real link, sleep, network change, the installed package, Touch ID, notifications, and the look of the signed app on the owner's screen. A report must name these parts as not tested.
 
 ## 15. Platform assumptions
-The first install is the test (E9). M0 had a root probe with the steps P1 to P10. It is deleted (N11). The folder `Ombra-Mac-m0-base` next to this repo is a copy of M0 with the probe, because this repo had no commit then. Keep it until the first install worked. This table keeps what a wrong assumption means for the design. §6.17 has the behaviour at run time. If the log and the owner tests do not explain a fault, take the one step that is necessary from this copy.
+The first install is the test (E9). M0 had a root probe with the steps P1 to P10. It is deleted (N11). There is no copy of it. This table keeps what a wrong assumption means for the design. §6.17 has the behaviour at run time. If the log and the owner tests do not explain a fault, write a small root test for the one step that is necessary.
 
 | ID | Assumption | A fault shows in | Change of the design |
 |---|---|---|---|
@@ -1955,7 +1955,7 @@ The owner installed the package of 16.4 and asked for two changes (E12). The kit
 |---|---|---|
 | First install | It needs the administrator password and the owner's account. It is the first root test: `docs/LIVE-TESTS.md`, about 20 minutes | The package waits in `build/` |
 | C1, D4 | Patch C1 (post-quantum relay handshake) as a commit in the Ombra repo. Also for the Android build? | No commit. The README says that the handshake is not post-quantum yet. For Android: no, it needs its own phone test |
-| D10 | A public GitHub repo for Ombra Mac, the first push and the cask. The code, the cask and the README already have the address `Turtlecute33/Ombra-Mac` | Nothing is pushed, and this repo has no commit yet. The links to it in the app do not work. The cask needs a public repo |
+| D10 | A public GitHub repo for Ombra Mac, the first push and the cask. The code, the cask and the README already have the address `Turtlecute33/Ombra-Mac` | Nothing is pushed. The links to it in the app do not work. The cask needs a public repo |
 | D11 | The self-signed identity: the owner runs `scripts/make-signing-identity.zsh` one time and keeps a backup | Ad-hoc signature. The login item and Touch ID can ask again after an update |
 | D6 | After T4: restart Wi-Fi for some seconds at a connect to end old connections? | No. The lock popover tells it |
 

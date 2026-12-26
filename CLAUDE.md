@@ -20,7 +20,7 @@ one window and a status menu (`Sources/`). Obscura does not make it and does not
 The build round wrote the full scope: daemon, app, package and texts (DESIGN §16). Four code reviews found 48 defects
 (`docs/review/code-*.md`), and all are fixed. `scripts/test.zsh` passes its 23 checks. While the VPN of an installed Ombra is on, it
 does not run three Rust tests that need a network that is not ours, and its line says so. The core is the submodule `core/` at `18c931a`.
-Core patch C1 waits for the owner. The root probe is deleted (N11). The repo has no commit yet.
+Core patch C1 waits for the owner. The root probe is deleted (N11).
 
 **First install: 2026-12-25, by the owner.** An agent looked at this Mac the same day, with calls that only read: the daemon ran
 under launchd without an exit, the tunnel had the default routes for IPv4 and IPv6, our DNS service was the primary service, and
@@ -29,8 +29,7 @@ yet. Until a named test passes, no text says that its part works. A release need
 for the owner: DESIGN §17.
 
 **The UI was made new on 2026-12-25** (E10, E11, UI part 0). The owner refused the first try of that day, so do not go back to
-a small window, a route in one line, or info buttons. `~/Documents/Github/Ombra-Mac-ui-before-2026-12-25` is a copy of the
-sources, tests and docs from before it, because the repo has no commit. Delete it when the owner accepted the new UI.
+a small window, a route in one line, or info buttons.
 The owner then asked for a Connection that fits in the window and for a Location list by country (E12, DESIGN §16.5): Connection
 has only two columns, the smallest window is 860 x 600, the stored frame has the name `main-920x700`, and Location has one row
 for each country with its cities below it. Do not go back to one row for each city or to a pin that shows only with the pointer.

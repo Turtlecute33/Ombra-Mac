@@ -176,6 +176,14 @@ mod tests {
         });
     }
 
+    /// The runtime starts after the profile.
+    #[test]
+    fn the_data_thread_gets_its_class_in_the_profile() {
+        in_profile("the_data_thread_gets_its_class_in_the_profile", |_| {
+            crate::raise_data_thread().unwrap();
+        });
+    }
+
     #[test]
     fn a_file_outside_the_state_folder_is_closed() {
         in_profile("a_file_outside_the_state_folder_is_closed", |folder| {

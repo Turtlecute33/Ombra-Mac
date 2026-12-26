@@ -480,6 +480,8 @@ impl<S: System, L: Link<Sender: Clone>, C: Core<Sender = L::Sender>> Control<S, 
         }
         if !self.on {
             self.turn_on()?;
+            // The lock flushed the states of `pf`. Without this, the first request of the core fails, and the connect waits 1 s.
+            core.act(Act::ForgetConnections);
         }
         self.exit = exit;
         core.target(Some(&self.args()), Some(true));
@@ -1439,9 +1441,14 @@ mod tests {
                 assert_eq!(mac.run("connect").await, DONE);
                 assert_eq!((mac.wanted(), mac.words()), (Some(false), (Phase::Connecting, None, Lock::Ok)));
                 assert_eq!(mac.state().target, Some(place.clone()), "the last place that worked");
+                // The flush of the lock ends the old connections to the service, so the core first forgets them.
                 assert_eq!(
                     mac.core_calls(),
-                    [CoreCall::Target(Some(args(place, &mac.state().settings)), Some(true)), CoreCall::Act(Act::ApplyConfigAgain)]
+                    [
+                        CoreCall::Act(Act::ForgetConnections),
+                        CoreCall::Target(Some(args(place, &mac.state().settings)), Some(true)),
+                        CoreCall::Act(Act::ApplyConfigAgain),
+                    ]
                 );
                 // The lock is there before the first packet, and there is no device before the first config.
                 assert!(mac.count(is_probe) > 0 && mac.count(is_open) == 0);

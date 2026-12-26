@@ -42,12 +42,13 @@ use std::{
     ffi::OsString,
     hint::black_box,
     io::{self, Write},
+    mem,
     path::Path,
     process::{self, ExitCode},
     ptr,
 };
 use tokio::{
-    runtime,
+    runtime::{self, Runtime},
     sync::{mpsc, watch},
 };
 
@@ -121,7 +122,7 @@ fn run(log: &'static Log) -> ExitCode {
     log_memory_tagging();
     let can_start = can_start_core(stored.files.as_ref(), [group, config, sandbox]);
     // Step 9. The runtime is entered for the rest of this function: the core starts tasks (CI-15).
-    let runtime = match runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build() {
+    let runtime = match start_runtime() {
         Ok(runtime) => runtime,
         Err(error) => end(Error::io("start of the runtime", &error)),
     };
@@ -257,6 +258,42 @@ fn watch_mac(queue: Queue, events: &Events) -> Look {
     )
 }
 
+/// The runtime with the one data thread (DESIGN §4.2).
+fn start_runtime() -> io::Result<Runtime> {
+    let runtime = runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
+    // Not `on_thread_start`: tokio calls that one also for the threads of blocking calls, and they must not come before packets. This is
+    // the first task, so the data thread has its class before the first packet.
+    runtime.spawn(async {
+        match raise_data_thread() {
+            // 37. Less: a limit of the process holds the thread down, for example without `ProcessType` (PF-17).
+            Ok(priority) => tracing::info!(priority, "data thread"),
+            Err(error) => warn(error),
+        }
+    });
+    Ok(runtime)
+}
+
+/// Gives this thread the class `USER_INITIATED`, and returns the priority that is then in force. Without a class it has 31, as most
+/// programs. Then a build on all cores delays packets by some milliseconds, and a program with a higher class by some 100 ms (lab,
+/// PF-19). `USER_INTERACTIVE` gives a daemon no more: the kernel lowers it to this class. The main thread stays at 31, so `pfctl`
+/// never comes before a packet. If the main thread holds a lock that this thread needs, macOS lends it the priority.
+fn raise_data_thread() -> Result<i32, Error> {
+    // SAFETY: the call changes only this thread.
+    let code = unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0) };
+    if code != 0 {
+        return Err(Error::new("class of the data thread", code));
+    }
+    // SAFETY: the type has only numbers, so zeros are a valid value.
+    let mut info: libc::thread_extended_info = unsafe { mem::zeroed() };
+    let mut count = libc::THREAD_EXTENDED_INFO_COUNT;
+    // SAFETY: the port is that of this thread and needs no release. The kernel writes at most `count` numbers into `info`.
+    let code = unsafe {
+        let thread = libc::pthread_mach_thread_np(libc::pthread_self());
+        libc::thread_info(thread, libc::THREAD_EXTENDED_INFO as libc::thread_flavor_t, (&raw mut info).cast(), &raw mut count)
+    };
+    if code == libc::KERN_SUCCESS { Ok(info.pth_priority) } else { Err(Error::new("priority of the data thread", code)) }
+}
+
 /// Memory tagging needs the entitlements of the signature (DESIGN §9.2). With it, a pointer of `malloc` has a tag in the bits 56 to 59.
 /// Some blocks, because one tag can be 0.
 fn log_memory_tagging() {
@@ -296,6 +333,25 @@ mod tests {
             assert_eq!((of(wrong, 0), of(wrong, 501)), (Err(64), Err(64)), "{wrong:?}");
         }
         assert_eq!((of(&[], 501), of(&["--cleanup"], 501)), (Err(77), Err(77)));
+    }
+
+    fn class() -> u32 {
+        let (mut class, mut offset) = (libc::qos_class_t::QOS_CLASS_UNSPECIFIED, 0);
+        // SAFETY: both pointers are writable, and the thread is this one.
+        assert_eq!(unsafe { libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut offset) }, 0);
+        class as u32
+    }
+
+    /// A child of a terminal stays at the priority 31 in each class (`task_policy.c` of XNU), so this test sees only the class.
+    #[test]
+    fn only_the_data_thread_has_the_higher_class() {
+        let own = class();
+        let runtime = start_runtime().unwrap();
+        let (data, blocking) =
+            runtime.block_on(async { (runtime.spawn(async { class() }).await.unwrap(), runtime.spawn_blocking(class).await.unwrap()) });
+        assert_eq!(data, libc::qos_class_t::QOS_CLASS_USER_INITIATED as u32);
+        assert_eq!(blocking, libc::qos_class_t::QOS_CLASS_DEFAULT as u32);
+        assert_eq!(class(), own);
     }
 
     /// The steps of DESIGN §5.2 in the source. Only a start as root runs them, so this test holds their order.

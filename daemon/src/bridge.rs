@@ -1,7 +1,7 @@
 //! The data path between the `utun` and the core (DESIGN §4.3, §5.4), and the config calls of the core (DESIGN §5.3.5).
 //! `Bridge` is the `Os` of the core: the tokio worker calls it. `Tun` is the `Link` of `Machine`: the main thread calls it. Both
-//! share one device. All packet code runs on the one tokio worker, so nothing here may wait: no queue, and each lock is held for
-//! one batch at most.
+//! share one device. All packet code runs on the one tokio worker, so nothing here may block: no queue, and each lock is held
+//! for one batch at most. The packets of an upload wait in the kernel while the tunnel is full (`Reader::room`).
 //!
 //! This file never uses the module `sys`, because the later split into two processes cuts here (F10). The only exception are the
 //! packet helpers of the `utun` (SC-5). A test in `engine.rs` searches for it.
@@ -32,23 +32,33 @@ use tokio::{
     io::{Interest, unix::AsyncFd},
     sync::{mpsc, oneshot},
     task,
+    time::{Duration, sleep},
 };
 
 /// The family header before each packet of the device (DESIGN §5.4).
 const HEADER: usize = 4;
 /// The reads of one batch, as many as the packets that `PacketBuffer` holds (`os/packet_buffer.rs:3` of the core).
 const BATCH: usize = 100;
+/// How soon the reader looks again after a full tunnel. The timer of tokio has steps of 1 ms.
+const ROOM_CHECK: Duration = Duration::from_millis(1);
 
 /// The way of a batch into the tunnel. The type of the core needs a real tunnel, so a test has its own one.
 pub trait Packets: Clone + Send + 'static {
     /// Takes all packets and does not wait. It drops them if the tunnel is gone.
     fn send<'a>(&self, packets: impl Iterator<Item = &'a [u8]>);
+
+    /// The bytes that the tunnel takes now without a long queue. 0: the packets must wait in the device.
+    fn room(&self) -> usize;
 }
 
 impl Packets for QuicWgConnPacketSender {
     fn send<'a>(&self, packets: impl Iterator<Item = &'a [u8]>) {
-        // The method of the type, not this one. It locks WireGuard one time for the batch (`quicwg.rs:382`, `:629`).
+        // The method of the type, not this one. It locks WireGuard one time for the batch (`quicwg.rs:428`, `:691`).
         QuicWgConnPacketSender::send(self, packets);
+    }
+
+    fn room(&self) -> usize {
+        QuicWgConnPacketSender::room(self)
     }
 }
 
@@ -107,7 +117,7 @@ impl Os for Bridge {
         self.write([packet].into_iter());
     }
 
-    /// The core holds no lock of its own during this call (`quicwg.rs:732`). The end of `drain` empties the list in each case.
+    /// The core holds no lock of its own during this call (`quicwg.rs:803`). The end of `drain` empties the list in each case.
     fn packets_for_os(&self, packets: &mut Vec<Bytes>) {
         self.write(packets.drain(..));
     }
@@ -183,8 +193,25 @@ impl<T: Packets> Reader<T> {
         let _ = bridge.events.send(Event::ReaderEnded);
     }
 
-    /// Reads until the device is empty or a batch is full, and gives the batch to the tunnel. The logic of `android/tunnel.rs:84`
-    /// of the core (P4, P24). It ends only with an error of the device.
+    /// Waits until the tunnel has room, and returns the room in bytes (P60). Until then the packets stay in the kernel, which has
+    /// a queue for each flow: a small flow, as a DNS query or a ping, goes first, and TCP slows down with no lost packet. In
+    /// the queue of quinn, all packets wait in one line, and a full queue drops the oldest ones.
+    ///
+    /// Each look takes the sender of now, and nothing of it stays here between two looks. So a tunnel that ends or changes ends
+    /// the wait, and the wait never keeps a tunnel open.
+    async fn room(&self) -> usize {
+        loop {
+            let sender = lock(&self.bridge.sender).clone();
+            match sender.map_or(usize::MAX, |sender| sender.room()) {
+                0 => sleep(ROOM_CHECK).await,
+                room => return room,
+            }
+        }
+    }
+
+    /// Reads until the device is empty, a batch is full or the tunnel has no more room, and gives the batch to the tunnel. The
+    /// logic of `android/tunnel.rs:84` of the core (P4, P24), which has no limit by the room. It ends only with an error of the
+    /// device.
     async fn forward(&self) -> io::Error {
         // The one buffer for all packets. Each packet keeps its header in it, because the header comes with the same read.
         let mut packets = PacketBuffer::default();
@@ -193,12 +220,16 @@ impl<T: Packets> Reader<T> {
                 Ok(ready) => ready,
                 Err(error) => return error,
             };
+            let mut room = self.room().await;
             let (mut foreign, mut empty, mut end) = (0, false, None);
             for _ in 0..BATCH {
-                let Some(buffer) = packets.buffer() else { break };
+                let Some(buffer) = packets.buffer().filter(|_| room > 0) else { break };
                 match read(self.device.as_fd(), buffer) {
                     Ok(Read::Packet(packet)) => match u16::try_from(HEADER + packet.len()) {
-                        Ok(size) if keep(packet, self.v4, self.v6) => packets.commit(size),
+                        Ok(size) if keep(packet, self.v4, self.v6) => {
+                            room = room.saturating_sub(size.into());
+                            packets.commit(size);
+                        }
                         _ => foreign += 1,
                     },
                     Ok(Read::Empty) => {
@@ -227,7 +258,7 @@ impl<T: Packets> Reader<T> {
                 return error;
             }
             // Packets can still wait, so the next `readable` does not wait. quinn sends at most 20 datagrams each time that its
-            // task runs, and its queue holds less than two batches: without this line it drops packets of an upload (P24).
+            // task runs: without this line it gets no turn between two batches (P24).
             if !empty {
                 task::yield_now().await;
             }
@@ -256,17 +287,25 @@ mod tests {
     const V6: Ipv6Addr = Ipv6Addr::new(0xfc00, 0xbbbb, 0xbbbb, 0xbb01, 0, 0, 0xc, 0x4c4d);
     const FOREIGN: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 7);
 
-    /// In place of the tunnel: it keeps the packets of each batch.
+    /// In place of the tunnel: it keeps the packets of each batch, and it has the room that a test sets. `None`: no limit.
     #[derive(Clone, Default)]
-    struct Batches(Arc<Mutex<Vec<Vec<Vec<u8>>>>>);
+    struct Batches(Arc<Mutex<Vec<Vec<Vec<u8>>>>>, Arc<Mutex<Option<usize>>>);
 
     impl Packets for Batches {
         fn send<'a>(&self, packets: impl Iterator<Item = &'a [u8]>) {
             lock(&self.0).push(packets.map(<[u8]>::to_vec).collect());
         }
+
+        fn room(&self) -> usize {
+            lock(&self.1).unwrap_or(usize::MAX)
+        }
     }
 
     impl Batches {
+        fn set_room(&self, room: Option<usize>) {
+            *lock(&self.1) = room;
+        }
+
         fn sizes(&self) -> Vec<usize> {
             lock(&self.0).iter().map(Vec::len).collect()
         }
@@ -398,6 +437,56 @@ mod tests {
         until(|| !new.packets().is_empty()).await;
         assert_eq!((old.packets().len(), new.packets()), (1, vec![packet(V4, 200)]));
         tun.detach();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn the_packets_wait_in_the_device_until_the_tunnel_has_room() {
+        let (_bridge, mut tun, _events) = data_path();
+        let ((device, kernel), tunnel) = (pair(), Batches::default());
+        tunnel.set_room(Some(0));
+        tun.attach(device, V4, V6, &tunnel).unwrap();
+        for number in 0..50 {
+            arrives(&kernel, &packet(V4, number));
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(tunnel.sizes().is_empty() && tun.alive());
+
+        // Each read has 26 bytes, so the third one takes the last room.
+        tunnel.set_room(Some(60));
+        until(|| tunnel.packets().len() == 50).await;
+        assert_eq!(tunnel.packets(), (0..50).map(|number| packet(V4, number)).collect::<Vec<_>>());
+        assert!(tunnel.sizes().iter().all(|size| *size <= 3), "{:?}", tunnel.sizes());
+        tun.detach();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_full_tunnel_that_ends_or_changes_does_not_stop_the_reader() {
+        let (bridge, mut tun, _events) = data_path();
+        let ((device, kernel), [full, new]) = (pair(), [Batches::default(), Batches::default()]);
+        full.set_room(Some(0));
+        tun.attach(device, V4, V6, &full).unwrap();
+        arrives(&kernel, &packet(V4, 1));
+        // The next tunnel gets the packet that waited.
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        tun.set_sender(Some(&new));
+        until(|| new.packets() == [packet(V4, 1)]).await;
+
+        // Without a tunnel the packets go away. The foreign one is the last one.
+        tun.set_sender(Some(&full));
+        arrives(&kernel, &packet(V4, 2));
+        arrives(&kernel, &packet(FOREIGN, 0));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(bridge.foreign.load(Ordering::Relaxed), 0);
+        tun.set_sender(None);
+        until(|| bridge.foreign.load(Ordering::Relaxed) == 1).await;
+
+        // A reader that waits ends with the device.
+        tun.set_sender(Some(&full));
+        arrives(&kernel, &packet(V4, 3));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let device = descriptor(&bridge);
+        tun.detach();
+        assert_eq!((device.strong_count(), full.sizes().len(), new.sizes().len()), (0, 0, 1));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]

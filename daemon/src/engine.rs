@@ -145,6 +145,9 @@ pub enum Act {
     /// The core sends its config again, also an equal one (`refresh_os_network_config`). After the `target` of a `connect`: the
     /// core does not know that an unlock closed the device.
     ApplyConfigAgain,
+    /// The next request to the service makes a new connection (`forget_api_connections`). After the lock of a `connect`: its flush
+    /// of the states makes `pf` refuse each TCP connection from before.
+    ForgetConnections,
     /// A new WireGuard key for the next tunnel (`rotate_wg_key`). The tunnel in use keeps its key.
     RotateKey,
     /// The Mac woke up (`Manager::wake`): the core tests its tunnel, and a wait between two tries ends.
@@ -396,6 +399,7 @@ impl Core for Engine {
         match act {
             Act::RetryNow => retry_connect_now(),
             Act::ApplyConfigAgain => self.state.refresh_os_network_config(),
+            Act::ForgetConnections => self.state.forget_api_connections(),
             Act::RotateKey => self.state.rotate_wg_key(),
             Act::Wake => {
                 // It sends a packet, and the main thread never runs packet code (DESIGN §4.2).
@@ -422,7 +426,7 @@ impl Core for Engine {
             ms: stats.connected_ms,
             up: stats.tx_bytes,
             down: stats.rx_bytes,
-            // 0 until the first answer to a probe (`quicwg.rs:213`).
+            // 0 until the first answer to a probe (`quicwg.rs:216`).
             latency_ms: Some(stats.latest_latency_ms).filter(|ms| *ms > 0),
         }
     }
@@ -1484,7 +1488,7 @@ mod tests {
             assert_eq!(daemon.configs, [OsNetworkConfig::dummy(Default::default(), false)]);
             assert_eq!(daemon.engine.traffic(), Traffic::default());
             // None of them has an answer, and without a network they change nothing.
-            for act in [Act::RetryNow, Act::ApplyConfigAgain, Act::Wake] {
+            for act in [Act::RetryNow, Act::ApplyConfigAgain, Act::ForgetConnections, Act::Wake] {
                 daemon.engine.act(act);
             }
             daemon.engine.target(None, Some(false));
