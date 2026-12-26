@@ -546,8 +546,8 @@ fn bound(to: SocketAddr, kind: c_int, interface: u32) -> io::Result<OwnedFd> {
     Ok(socket)
 }
 
-/// One empty datagram. The socket is not connected, as the QUIC socket of the core in the relay race: the kernel then finds its
-/// group in the same way. For the connected socket after the race (core patch C2) the kernel has all four values to find it.
+/// One empty datagram. The socket is not connected, as the QUIC socket of the core: the kernel then finds its group in the same
+/// way.
 fn send(to: SocketAddr, interface: u32) -> io::Result<()> {
     let socket = UdpSocket::from(bound(to, libc::SOCK_DGRAM, interface)?);
     socket.set_nonblocking(true)?;

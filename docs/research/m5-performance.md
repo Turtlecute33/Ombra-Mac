@@ -445,8 +445,18 @@ Evidence: `lab::bench::bench_padding`, 5 runs for each side in turn, core `3f48b
 - A first version stopped after `ENOBUFS`: tokio takes the socket as not writable until the next event of the kernel, and no event came. A test with false errors found it (`a_full_queue_without_an_event_stops_nothing`). Now the next try comes after 2 ms at most.
 - quinn still sends at most 20 packets each time that its task runs (`MAX_TRANSMIT_DATAGRAMS` counts packets, not sends). So 10 packets for each send do not empty its queue faster.
 
-Implication for Ombra Mac: on in the daemon.
-VERIFY (owner, Wi-Fi): T7, T8 and T11. Loopback has no interface queue and no policies (PF-31).
+Live, 2026-12-26, one Wi-Fi, a relay with an idle ping of 10 ms, 4 streams to a public speed test (estimates; the two builds did not run in turn):
+
+| | Build 6, not connected, 4 runs | Build 7, connected |
+|---|---|---|
+| Upload, CPU of the daemon for each GB | 8.0 to 8.6 s | 6.6 to 8.3 s (6 runs) |
+| Upload, speed | 315 to 437 Mbit/s | 217 to 432 Mbit/s (11 runs) |
+| Upload, ping p95 | 51 to 70 ms | 65 to 131 ms (11 runs) |
+
+- The counters of the Wi-Fi queue (`netstat -qq -I en0`) show the reason. With the connected socket, FQ-CoDel dropped only 2 to 6 packets in an upload and stopped the flow 2 to 6 times (`flow control`). The tunnel is one flow for this queue, so a stop holds all packets of the tunnel, also a ping. Without a peer there is no stop: the queue drops some packets early, and the window gets smaller.
+
+Implication for Ombra Mac: C2 is off. The CPU is not a limit at these rates, and the ping under load is.
+VERIFY before it goes on: the two builds in turn, and a limit that keeps the queue below the point where the kernel stops the flow.
 
 ### PF-33: Three more ideas give too little.
 Evidence (2026-12-26, estimates, all on top of C2):
@@ -539,12 +549,12 @@ Gains are estimates from loopback. "Keep" needs a measured gain on the real path
 
 | Rank | Change | Expected gain | Cost in code | Risk | Status |
 |---|---|---|---|---|---|
-| 1 | Connect the QUIC socket after the relay race, with the public `sendmsg` | 40 % less CPU/GB up, 9 % down (28 to 30 % and 0 to 12 % at fixed rates) | 80 to 120 lines | Socket errors, address change, `ENOBUFS` (PF-25 to PF-27) | Done (PF-32). Wi-Fi: T11. |
+| 1 | Connect the QUIC socket after the relay race, with the public `sendmsg` | 40 % less CPU/GB up, 9 % down (28 to 30 % and 0 to 12 % at fixed rates) | 80 to 120 lines | Socket errors, address change, `ENOBUFS` (PF-25 to PF-27) | Built, but off: a worse ping on Wi-Fi (PF-32) |
 | 2 | `ProcessType` = `Interactive` | Prevents the utility clamp and a loss under load | 2 lines of plist | None found | Do it |
 | 3 | `UTUN_OPT_MAX_PENDING_PACKETS` = 64 or less | Real batches from the utun; size not known | 1 `setsockopt` | Too long a queue adds delay or loses packets | Measure with root |
 | 4 | Runtime with 1 thread, utun writes in the same thread | Fewer wakeups than one worker for each core | Less code than Android | A slow write blocks the receive | Measure against a writer thread |
 | 5 | Short `pf` rule set with `quick` and `keep state` first | Prevents a cost; size not known | None | Belongs to the kill switch design | Measure with root |
-| 6 | `max_transmit_segments` = 10 with a public send loop | About 4 to 6 % (estimate) | About 10 lines | None found | Done with rank 1 (PF-32) |
+| 6 | `max_transmit_segments` = 10 with a public send loop | About 4 to 6 % (estimate) | About 10 lines | None found | With rank 1 (PF-32) |
 | 7 | QoS `USER_INITIATED` for the data thread | Ping under load, not known | 3 lines | Energy | Measure under load |
 
 Costs that we accept: hardware memory tagging, 0 to 4 % (PF-29).

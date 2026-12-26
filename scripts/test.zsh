@@ -283,7 +283,7 @@ core_tunnels() {
   # In daemon/, for the pinned compiler. The target folder is outside the submodule.
   # The features of the core in daemon/Cargo.toml: another build would test another socket.
   in_daemon cargo test --manifest-path "$core/obscura-core/Cargo.toml" --target-dir "$target" --lib --no-run --offline --locked \
-    --features relay-pq,connected-udp --message-format=json-render-diagnostics >"$work/build" || return 1
+    --features relay-pq --message-format=json-render-diagnostics >"$work/build" || return 1
   program=$(sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' "$work/build")
   [[ -x $program ]] || return 1
   in_profile() { sandbox-exec -f "$1" -D "STATE=$work/state" -D SERVICE=app.ombra.test "$program" "$2"; }
