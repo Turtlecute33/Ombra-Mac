@@ -430,6 +430,32 @@ Evidence:
 
 Implication for Ombra Mac: no `LegacyTimers`.
 
+### PF-32: The connected socket of the core (patch P62, C2) gives the gain of PF-4.
+Evidence: `lab::bench::bench_padding`, 5 runs for each side in turn, core `3f48b64` against the same core with `connected-udp` (2026-12-26, estimates):
+
+| Case | Client CPU for each GB, before | After | Change |
+|---|---|---|---|
+| Upload, full speed (1799 -> 3189 Mbit/s) | 4.44 s | 2.48 s | -44 %, "clear" |
+| Upload 10 Mbit/s | 57.1 s | 44.3 s | -22 %, "clear" |
+| Download, full speed (1513 -> 1528 Mbit/s) | 4.18 s | 3.80 s | -9 %, "clear" |
+| Download 25 Mbit/s | 35.4 s | 30.9 s | -13 %, "clear" |
+| Download 100 Mbit/s | 11.8 s | 9.5 s | the ranges overlap |
+
+- The ping at the fixed rates is the same inside the noise. `relay-pq` (C1) changes no number.
+- A first version stopped after `ENOBUFS`: tokio takes the socket as not writable until the next event of the kernel, and no event came. A test with false errors found it (`a_full_queue_without_an_event_stops_nothing`). Now the next try comes after 2 ms at most.
+- quinn still sends at most 20 packets each time that its task runs (`MAX_TRANSMIT_DATAGRAMS` counts packets, not sends). So 10 packets for each send do not empty its queue faster.
+
+Implication for Ombra Mac: on in the daemon.
+VERIFY (owner, Wi-Fi): T7, T8 and T11. Loopback has no interface queue and no policies (PF-31).
+
+### PF-33: Three more ideas give too little.
+Evidence (2026-12-26, estimates, all on top of C2):
+- **An ACK of the relay for each 9th packet, not each 4th, and a smallest window of 12 packets:** 2.3 % less CPU for an upload at full speed (5 runs, "clear"). No change of speed or ping on links of 10 and 300 Mbit/s and with 1 % loss. Without C2 a threshold of 10 gave about 11 %, and the tunnel ran at 6 to 14 Mbit/s for some seconds in 2 of 14 runs (core `rust/PERF.md`, section 5).
+- **Small packets up to 140 bytes that keep their wait when a large packet goes out** (`datagram_coalescer.rs`): with 4 uploads and 4 downloads at the same time, the ACKs of the downloads need 0.16 in place of 0.23 Mbit/s of uplink for each Mbit/s down (4 runs, link of 100 Mbit/s up). With a slow uplink or one upload it is less or inside the noise. But a large packet then goes before a small one of the same flow. A rule that looks at the packet (only TCP ACKs wait, all others go at once) is worse: the ACKs of an HTTP/3 download are UDP, so each would need its own full-size packet, and the times of the packets would show what they hold (P58).
+- **`pfctl` without `fork` in the daemon:** a small program with 14 MB of memory and a busy thread. One `fork` with `execve` holds that thread back for about 0.15 ms. A few of 600 runs had a gap of up to 6 ms. The daemon does this two times each 5 s.
+
+Implication for Ombra Mac: none of the three.
+
 ---
 
 ## 6. Memory and size
@@ -513,12 +539,12 @@ Gains are estimates from loopback. "Keep" needs a measured gain on the real path
 
 | Rank | Change | Expected gain | Cost in code | Risk | Status |
 |---|---|---|---|---|---|
-| 1 | Connect the QUIC socket after the relay race, with the public `sendmsg` | 40 % less CPU/GB up, 9 % down (28 to 30 % and 0 to 12 % at fixed rates) | 80 to 120 lines | Socket errors, address change, `ENOBUFS` (PF-25 to PF-27) | Measured in the lab. Do it together with PF-25 to PF-27. |
+| 1 | Connect the QUIC socket after the relay race, with the public `sendmsg` | 40 % less CPU/GB up, 9 % down (28 to 30 % and 0 to 12 % at fixed rates) | 80 to 120 lines | Socket errors, address change, `ENOBUFS` (PF-25 to PF-27) | Done (PF-32). Wi-Fi: T11. |
 | 2 | `ProcessType` = `Interactive` | Prevents the utility clamp and a loss under load | 2 lines of plist | None found | Do it |
 | 3 | `UTUN_OPT_MAX_PENDING_PACKETS` = 64 or less | Real batches from the utun; size not known | 1 `setsockopt` | Too long a queue adds delay or loses packets | Measure with root |
 | 4 | Runtime with 1 thread, utun writes in the same thread | Fewer wakeups than one worker for each core | Less code than Android | A slow write blocks the receive | Measure against a writer thread |
 | 5 | Short `pf` rule set with `quick` and `keep state` first | Prevents a cost; size not known | None | Belongs to the kill switch design | Measure with root |
-| 6 | `max_transmit_segments` = 10 with a public send loop | About 4 to 6 % (estimate) | About 10 lines | None found | Measure in the lab |
+| 6 | `max_transmit_segments` = 10 with a public send loop | About 4 to 6 % (estimate) | About 10 lines | None found | Done with rank 1 (PF-32) |
 | 7 | QoS `USER_INITIATED` for the data thread | Ping under load, not known | 3 lines | Energy | Measure under load |
 
 Costs that we accept: hardware memory tagging, 0 to 4 % (PF-29).

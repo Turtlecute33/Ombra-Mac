@@ -19,8 +19,9 @@ one window and a status menu (`Sources/`). Obscura does not make it and does not
 
 The build round wrote the full scope: daemon, app, package and texts (DESIGN §16). Four code reviews found 48 defects
 (`docs/review/code-*.md`), and all are fixed. `scripts/test.zsh` passes its 23 checks. While the VPN of an installed Ombra is on, it
-does not run three Rust tests that need a network that is not ours, and its line says so. The core is the submodule `core/` at `18c931a`.
-Core patch C1 waits for the owner. The root probe is deleted (N11).
+does not run three Rust tests that need a network that is not ours, and its line says so. The core is the submodule `core/` at `874c5a1`.
+The core patches C1 (post-quantum relay handshake) and C2 (connected QUIC socket) are on in `daemon/Cargo.toml`; their owner tests
+T7, T8, T11 and T13 are open. The root probe is deleted (N11).
 
 **First install: 2026-12-25, by the owner.** An agent looked at this Mac the same day, with calls that only read: the daemon ran
 under launchd without an exit, the tunnel had the default routes for IPv4 and IPv6, our DNS service was the primary service, and

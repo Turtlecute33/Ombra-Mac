@@ -31,7 +31,7 @@ In some points yes. The table is the honest answer, against the official Mac app
 | Default network behaviour: routes, DNS, open local network, VPN off after a restart | Same by design. The local network: only after T9 | E4 |
 | More features | Better | Entry relay, country and single server, another server in the city, rules for hosting providers, Speed mode, custom DNS, local network switch, key age, errors with a fix button (OF) |
 | Features that are not there | Worse | Post-quantum exit tunnel, debug bundle with network tests, update check, phone QR codes, links that control the app (§3) |
-| Post-quantum handshake with the relay | Worse until core patch C1 | Official 1.189 has it by default (UD-3). C1 waits for the owner (§17) |
+| Post-quantum handshake with the relay | Same by design, only after T13 | Core patch C1: the same offer as official 1.189 (UD-3), and X25519 for a relay without it |
 | New connections outside the tunnel, default mode | Better, only after T1, T2 and T5 to T7 pass. Without a working lock: as the official default ("routing only"), also for DNS and for routes that the network sends | The official default has no packet filter (UA-2). Ombra adds a `pf` lock |
 | Connections from before the connect | Not known until T4 | `pf` does not see open user-space flows (MT-39) |
 | Strict mode against the official strict mode | Not better | The official one uses NECP, which also stops open user-space flows. `pf` does not (MT-36) |
@@ -63,7 +63,7 @@ Rule: no text of the project says "better protection" or "faster" before the nam
 | E5 | Official words for the state. The lock is a second line. No text claims leak protection unless the self-test passed |
 | E6 | The app can show and copy the account number after an explicit action. The daemon gives it only to the pinned app, on its own command, never in a state and never in a log |
 | E7 | One unsigned `.pkg` (Homebrew cask, or `sudo installer`) |
-| E8 | The core is the git submodule `core/` (the Ombra repo at `18c931a`). Patch C1 waits for the owner |
+| E8 | The core is the git submodule `core/` (the Ombra repo at `874c5a1`). The daemon turns on its patches C1 and C2 (owner, 2026-12-26) |
 | E9 | The root probe is no gate. The first install is the first root test. So each platform assumption that is not proven has a defined behaviour at run time that leaves the Mac usable and tells the truth (§6.17) |
 | E10 | **Direction, 2026-12-25, after the first install.** The owner: the UI "still looks a bit chaotic and too crowded, too much sub text, informations", "reorganize everything and give to the UI a more minimal and original modern approach". The first answer of the lead was a small window with four tabs, a route in one line and an info button for each text. Of this, only the tabs stay (E11) |
 | E11 | **Direction, 2026-12-25, about that answer.** The owner: "super empty and small", "Take more inspo from ombra app, the only thing i really like is the menu on top with the 4 tab", "remove speed in up and down when clicking on the icon in the navbar, i want just essential htings in the UI". The lead reads it as the Ombra style (UI part 0): the four tabs, a larger window, and each page after its screen of Ombra Android: the state in large words, one large round connect control, the route card and the card of the live numbers, cards with a title and one line for each row, and an overview of Settings with a page behind each row. The status menu has no "Live Usage". It changes the choice of UI part 1 (a sidebar with the six official sections, each control with its text on one page). The words of the states, the honesty rules of §8.4 and the rules of the account number (§8.9) do not change |
@@ -84,12 +84,12 @@ Rule: no text of the project says "better protection" or "faster" before the nam
 | F9 | `ProcessType` Interactive, one tokio worker, own `utun` reader and writer, memory tagging on (PF-6, PF-16, PF-17, PF-29) | Valid |
 | F10 | One root process with a deny-default Seatbelt profile, hardened runtime, no dylibs. All root calls are in one module (MP-13 to MP-15) | Valid |
 | F11 | Small scope 0.1, padding always on | **Replaced** by E3 |
-| F12 | C1 is not in the Android build. The source-address filter and the local-network switch are in the daemon (UD-3, UD-5, CB-32) | Valid. C1 waits (E8) |
+| F12 | C1 is not in the Android build. The source-address filter and the local-network switch are in the daemon (UD-3, UD-5, CB-32) | Valid. C1 is a cargo feature that only the daemon turns on (E8) |
 | F13 | Name Ombra, moon icon, orange palette, GPL-3.0-only, system fonts, Liquid Glass, texts in ASD-STE100 (OP-1 to OP-4) | Valid |
 | F14 | Research, then this file, then reviews | Done |
 | F15 | The root probe comes before the rest of the code | **Replaced** by E9 |
 
-Older owner questions: D1 (local network blocked) is replaced by E4. D2 is done (E8). D3 is E7. D5 is §6.12. D7 (lock at each boot) is replaced by EX-170. D8 (lock during an upgrade) is closed: §6.9. D9 (more features) is E3. D4, D6, D10 and D11: §17.
+Older owner questions: D1 (local network blocked) is replaced by E4. D2 is done (E8). D3 is E7. D5 is §6.12. D7 (lock at each boot) is replaced by EX-170. D8 (lock during an upgrade) is closed: §6.9. D9 (more features) is E3. D4 is answered: C1 is done, not for Android (E8, F12). D6, D10 and D11: §17.
 
 ### 2.2 Where the research does not agree, and the decision
 | Question | Decision | Reason |
@@ -189,7 +189,7 @@ Non-goals are only the rows of the spec with the verdict "later" or "dropped":
 
 | Rule | Rows |
 |---|---|
-| **Later: needs a change in the Ombra repo** | Post-quantum exit tunnel (EX-145), post-quantum relay handshake (EX-146, patch C1), ICMP errors in Speed mode (EX-140), a proof of work above 10 s at account creation (EX-201). §5.3.6 names each change |
+| **Later: needs a change in the Ombra repo** | Post-quantum exit tunnel (EX-145), ICMP errors in Speed mode (EX-140), a proof of work above 10 s at account creation (EX-201). §5.3.6 names each change |
 | Dropped: standing owner rule | Update check and update button (EX-7), error page of a web view (EX-30) |
 | Dropped: needs an Apple entitlement | System extension steps (EX-2), VPN configuration entry (EX-3), split tunnelling by app (EX-154) |
 | Dropped: serves only the vendor | "lock-in" promotion (EX-81), store purchase (EX-127), support channels of the vendor (EX-191), "Apps" with QR codes (EX-200) |
@@ -628,11 +628,11 @@ The core is not edited in this repo (E8). Each row needs a change in the Ombra r
 
 | Row | Change | Until then |
 |---|---|---|
-| C1, EX-146 | Cargo feature `relay-pq`, off by default: `quicwg.rs`, `rustls_config` uses `rustls::crypto::aws_lc_rs::default_provider()`, else `ring`. A loopback test reads the group `X25519MLKEM768` (UD-3) | X25519. The README says it |
+| C1, EX-146 | **Done** (P61). Cargo feature `relay-pq`, off by default in the core and on in the daemon: `quicwg.rs` uses `rustls::crypto::aws_lc_rs::default_provider()`, else `ring`. A loopback test connects to a server that knows only `X25519MLKEM768` (UD-3) | T13 shows if the relays take it |
 | EX-145 | Port upstream `51a4a42` (`mullvad_ephemeral_peer/`, `userspace_tcp*`, `switch_peer`) (UD-4) | No option in the app |
 | EX-140 | A macOS list in `ICMP_ERRNOS`, `quicwg.rs:1141-1142` | Such an error in Speed mode gives a short reconnect |
 | EX-201 | `obscuravpn-api` at `f7578b5` (60 s for the proof of work), with its new error kinds (UD-6) | `rateLimited` can show at account creation. A new try helps |
-| C2 | Cargo feature `connected-udp`: a connected QUIC socket with the protections of §11.2 | Only with a measured gain |
+| C2 | **Done** (P62). Cargo feature `connected-udp`, off by default in the core and on in the daemon: a connected QUIC socket with the protections of §11.1 | T7, T8 and T11 on Wi-Fi |
 
 ### 5.4 utun (`sys/utun.rs`, `bridge.rs`)
 **Open** (MT-1), in this order:
@@ -848,7 +848,7 @@ The self-test sends one real packet for each family:
 #### 5.7.6 A lock that stops the VPN itself
 Two assumptions of the rules have no proof on macOS 27: the match by group (O-2), and the states of the tunnel device. If one is wrong, the lock is closed, its self-test is `ok`, and the VPN can never work. So the daemon tests both. **For these two, only a counter of `pf` is a proof.** A tunnel without answers is none: a dead relay, a weak network and a hostile Wi-Fi look the same, and a hostile Wi-Fi could remove the lock in this way (SE-1).
 
-1. **Own packets.** `probe_own` sends one UDP packet from a socket of the daemon, bound to the physical interface, not connected, to `192.0.2.1` port 9. This is the same kind of socket as the QUIC socket of the core. The counter of `ombra-own` must go up. If it does not, `pf` does not know the daemon by its group. The packet leaves the Mac in no case while the rules are loaded: the last rule blocks it. The result follows the points 3 and 4 of §5.7.5, and it is a failure only after three packets, because a single lookup of the kernel can fail (MT-21). It needs an IPv4 self-test that passed, and after three packets that were not counted this test must pass again: so `pf` that is off, or counters that nobody can read, are no proof. It runs in step 6 of each lock and in the 60 s check.
+1. **Own packets.** `probe_own` sends one UDP packet from a socket of the daemon, bound to the physical interface, not connected, to `192.0.2.1` port 9. This is the same kind of socket as the QUIC socket of the core in the relay race. After the race that socket is connected (C2), and the kernel then finds it by all four values. The counter of `ombra-own` must go up. If it does not, `pf` does not know the daemon by its group. The packet leaves the Mac in no case while the rules are loaded: the last rule blocks it. The result follows the points 3 and 4 of §5.7.5, and it is a failure only after three packets, because a single lookup of the kernel can fail (MT-21). It needs an IPv4 self-test that passed, and after three packets that were not counted this test must pass again: so `pf` that is off, or counters that nobody can read, are no proof. It runs in step 6 of each lock and in the 60 s check.
 2. **Answers in the tunnel.** While the core says "connected", each 5 s tick reads two counters, which start at 0 with each load of the rules: the packets in of `ombra-tun` (accepted answers) and the packets in of `ombra-tun-in` (blocked packets that came out of the tunnel). The fault: 20 or more blocked packets, 20 or more packets out of `ombra-tun`, and no accepted answer. So packets did arrive, and `pf` refused each one. After the first accepted answer the daemon does not look again for this device. If nothing arrives, nothing happens.
 3. **No proof at all** (default mode, LO-5). The self-test for IPv4 is broken for 3.8 s, the core has no tunnel in this time, a device is open, and the anchor is not certainly empty. This counts as a failed test. No network can cause it: a packet without a route gives no result.
 4. **Loads that fail** (default mode, LO-2). If no load works for 3.8 s, a device is open, and it is not certain that the anchor has part U of this device (name and both addresses), the rules go away, and each tick tries the lock again. Rules that have this device stay: they only miss the device of another program, or have an old value of `lan`. If the rules cannot be removed and can be in the anchor, the daemon writes `open-start` and ends, one time in each boot (LO-3).
@@ -1538,7 +1538,7 @@ UI 7.4 has the flow. The security rules:
 ### 9.1 Threat model
 | Attacker | What we protect | What we do not protect |
 |---|---|---|
-| Network attacker on the path | Content and destinations: QUIC or TLS to a relay with a pinned certificate, WireGuard to the exit. No spin bit | They see the relay address, the time and the volume. They can block the tunnel. In Speed mode they see that it is WireGuard, and which exit server it is for. The relay handshake is not post-quantum until C1 |
+| Network attacker on the path | Content and destinations: QUIC or TLS to a relay with a pinned certificate, WireGuard to the exit. No spin bit | They see the relay address, the time and the volume. They can block the tunnel. In Speed mode they see that it is WireGuard, and which exit server it is for. The relay handshake is post-quantum if the relay takes it (C1, T13) |
 | Hostile Wi-Fi (DHCP option 121, false routers, false "local" ranges) | With the lock: `pf` blocks each packet that is not in the tunnel, and public ranges are never "local". A network that drops all relay packets cannot remove the lock (§5.7.6). [owner T22] | Without the lock: nothing. The network can take single destinations out of the tunnel with its routes, and it can answer the names, as with the official default. Denial of service. In default mode the private ranges are open, as in the official app: the network can reach the Mac and see its local traffic. Strict mode closes them |
 | Local process of the same user, no root | Cannot send its own messages (pin), cannot read the state folder, cannot change rules. So it cannot get the account number from the daemon | Can quit or imitate the app, read the clipboard in the 60 s after a copy, read the browser history, or click in the app if the user gave it Accessibility rights (MP-26). Touch ID stops the click on the number, except on a Mac without a password (§8.9) |
 | Other local user | Gets no connection while another user is at the screen (console check). At the screen: never gets the account number, and cannot delete the account (N14) | Uses the same tunnel. At the screen, this user can disconnect, change settings and log out for all users |
@@ -1618,7 +1618,7 @@ The README has the same list.
 10. The sandbox call is deprecated. If Apple removes it, the daemon goes to recovery mode. If a macOS update breaks the pin call, the daemon ends at each start, and Disconnect does not work: a restart opens the Mac in default mode, the ways 2 and 3 of §5.13 in each case.
 11. On a Mac with a hostile process of the user, no install with `sudo` or Homebrew is safe (MP-28).
 12. The self-test, the pin and the count of old flows depend on code of Apple that is not public.
-13. The relay handshake is not post-quantum until C1. A recorded handshake could be opened in the future.
+13. If a relay does not take the post-quantum key exchange (C1, T13), its handshake uses X25519. A recorded handshake could then be opened in the future.
 14. Ombra cannot lock the Mac before the first network comes, because a connect needs a network (N8), as in the official app. To be covered from the first packet of a new network, connect before you leave a good one and keep the VPN on, or use the kill switch.
 
 ## 10. Privacy
@@ -1648,7 +1648,8 @@ No system change for an equal config (§5.3.5). The state comes by push. The rel
 
 - `ProcessType` Interactive is necessary: without it, launchd holds the job at utility priority (PF-17).
 - The data thread has the class `USER_INITIATED`. Without it, programs that use all cores delay the packets by some milliseconds, and by some 100 ms if they have this class themselves (PF-19). The line `data thread` of `ombrad.log` must have `priority=37`.
-- One thread carries about 1.8 Gbit/s up and 1.5 Gbit/s down in the lab, without `utun` and `pf` (PF-1, estimate).
+- The QUIC socket is connected to the relay after the race (C2, core patch P62), and quinn makes up to 10 packets for each send. The kernel then does not look up the route and the policies for each packet: 44 % less CPU for each GB up and 9 % less down (lab, estimates, PF-32). Three protections: `ENOBUFS` becomes `WouldBlock`, with a new try after 2 ms at most (PF-25). Receive errors never stop the endpoint, and send errors never end the connection (PF-26). The generation number makes a new socket at an address change (PF-27, §5.8). Without an interface the socket gets no peer (PF-7). Until T11, the effect on Wi-Fi is not known.
+- One thread carries about 3.1 Gbit/s up and 1.5 Gbit/s down in the lab, without `utun` and `pf` (PF-32, estimate).
 - Idle target, connected and with no window: 2 to 3 wakeups each second (estimate). One of them is `traffic` for the arrows of the icon (EX-37). It stops when the display sleeps. The 5 s look adds 0.2 and starts `pfctl` two times (about 8 ms, estimate).
 - In default mode, each packet of the local network walks the rules, because they keep no state (N1). T11 measures the cost for a large copy to a file server.
 - Memory tagging costs 0 to 4 % CPU (PF-29, estimate).
@@ -1656,12 +1657,10 @@ No system change for an equal config (§5.3.5). The state comes by push. The rel
 ### 11.2 Waits for a measurement
 | Change | Expected gain (lab, estimate) | Condition |
 |---|---|---|
-| C2: `connect()` on the QUIC socket after the relay race | 40 % less CPU for each GB up, 9 % down | All three protections: `ENOBUFS` becomes `WouldBlock` (PF-25). Receive errors never stop the endpoint, and send errors never end the connection (PF-26). The generation number makes a new socket at an address change (PF-27, done by §5.8) |
-| `max_transmit_segments` = 10 with a public send loop | 4 to 6 % | With C2 |
 | Writer thread for `utun` | Not known | T11 |
 | Other pending value: 1, 16, 64 | With a full tunnel (P60) these packets wait in one line, also a ping: 13 ms at 50 Mbit/s with 64, 1.6 ms at 400 Mbit/s | T11: speed and CPU with 16 and 64. A small value costs more wakeups of the kernel |
 
-Rejected with a measurement: CPU flags, private batch calls, PGO, another cipher order, another allocator (PF section 8), `LegacyTimers` and exact timers (PF-30).
+Rejected with a measurement: CPU flags, private batch calls, PGO, another cipher order, another allocator (PF section 8), `LegacyTimers` and exact timers (PF-30), fewer ACKs of the relay and small packets that wait behind large ones (PF-33).
 
 ### 11.3 How to measure
 - **Lab** (no root): `scripts/lab.zsh ab <ref> 5 lab::bench::bench_padding` in the Ombra repo. It compares two builds of the core. It has no utun and no `pf`.
@@ -1677,7 +1676,7 @@ A result goes to `docs/research/device-test.md`. No speed text goes to the READM
 
 | Crate | Reason |
 |---|---|
-| `obscuravpn-client` (path `../core/rust/obscura-core`, no feature at `18c931a`; `relay-pq` after C1) | The core |
+| `obscuravpn-client` (path `../core/rust/obscura-core`, features `relay-pq` and `connected-udp`) | The core |
 | `obscuravpn-api` (git, the revision `e94483e` of the core) | Types `AccountId`, `AccountInfo`, `OneExit`, `OneRelay`, `ExitList` |
 | `tokio`, `bytes` | The `Os` trait uses them |
 | `libc` | System calls, most struct layouts, `getentropy` for the account number |
@@ -1700,7 +1699,7 @@ Ombra-Mac/
   CLAUDE.md   AGENTS.md -> CLAUDE.md   README.md   LICENSE   .gitignore   .gitmodules
   Package.swift
   Sources/OmbraKit/        Sources/Ombra/{App,StatusItem,Views,UI}/        Sources/OmbraShots/        Tests/OmbraKitTests/
-  core/                    git submodule: the Ombra repo at 18c931a (E8). Used: core/rust/
+  core/                    git submodule: the Ombra repo at 874c5a1 (E8). Used: core/rust/
   daemon/                  Cargo.toml Cargo.lock .cargo/config.toml rust-toolchain.toml rustfmt.toml build.rs sandbox.sb csrc/ src/
   fixtures/                ipc.json (tests of both languages), pf/*.conf (the forms of the rules)
   packaging/               scripts/{preinstall,postinstall} hardening.entitlements ombra.rb.in test/run.sh
@@ -1794,7 +1793,7 @@ An agent can do all of this with ad-hoc signatures: the pin also works for them 
 ### 13.7 README and CLAUDE.md
 The README has these points, in the order of the Mac rules:
 1. What it is: the features against the official app (§1.1, same words), with "independent, not made by Obscura".
-2. Known limitations: the rows "Worse", "Not known", "Not tested" and "Unknown" of §1.1 (also PPPoE and networks with only IPv6), and §9.4. **The relay handshake is not post-quantum yet, and there is no post-quantum exit tunnel.** Also: application firewalls ("permit `app.ombra.mac.daemon` for all connections"), iCloud Private Relay off, other VPN apps, virtual machines and containers, "after a macOS update, connect one time and look at the lock line".
+2. Known limitations: the rows "Worse", "Not known", "Not tested" and "Unknown" of §1.1 (also PPPoE and networks with only IPv6), and §9.4. **There is no post-quantum exit tunnel, and no test shows yet that the relays take the post-quantum handshake.** Also: application firewalls ("permit `app.ombra.mac.daemon` for all connections"), iCloud Private Relay off, other VPN apps, virtual machines and containers, "after a macOS update, connect one time and look at the lock line".
 3. Where an owner rule makes a difference to the official app: no update check (`brew upgrade ombra`), no web view, no URL scheme, no support by Obscura.
 4. Network behaviour in short: what default mode and strict mode do, VPN off after a restart, the kill switch, padding on by default.
 5. Install: only `brew install turtlecute33/tap/ombra` (the full name, because of tap trust, MP-21) or `sudo installer -pkg … -target /` after a check of the SHA-256. A double click does not work.
@@ -1954,7 +1953,6 @@ The owner installed the package of 16.4 and asked for two changes (E12). The kit
 | ID | Question | Default until an answer |
 |---|---|---|
 | First install | It needs the administrator password and the owner's account. It is the first root test: `docs/LIVE-TESTS.md`, about 20 minutes | The package waits in `build/` |
-| C1, D4 | Patch C1 (post-quantum relay handshake) as a commit in the Ombra repo. Also for the Android build? | No commit. The README says that the handshake is not post-quantum yet. For Android: no, it needs its own phone test |
 | D10 | A public GitHub repo for Ombra Mac, the first push and the cask. The code, the cask and the README already have the address `Turtlecute33/Ombra-Mac` | Nothing is pushed. The links to it in the app do not work. The cask needs a public repo |
 | D11 | The self-signed identity: the owner runs `scripts/make-signing-identity.zsh` one time and keeps a backup | Ad-hoc signature. The login item and Touch ID can ask again after an update |
 | D6 | After T4: restart Wi-Fi for some seconds at a connect to end old connections? | No. The lock popover tells it |

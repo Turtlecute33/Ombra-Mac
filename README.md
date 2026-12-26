@@ -295,14 +295,14 @@ the official app (T11) has a result. All numbers are estimates:
 
 ## Known limitations
 
-**The relay handshake is not post-quantum yet, and there is no post-quantum exit tunnel.**
+**There is no post-quantum exit tunnel, and no test shows yet that the relays take the post-quantum handshake.**
 
 Compared with the official app:
 
 | Point | Result | Reason |
 |---|---|---|
 | Features that are not there | Worse | Post-quantum exit tunnel, debug bundle with network tests, update check, phone QR codes, links that control the app |
-| Post-quantum handshake with the relay | Worse until core patch C1 | The official app 1.189 has it by default. C1 is a change of the Ombra core that is not made yet |
+| Post-quantum handshake with the relay | Same by design, only after a test with a real relay | Ombra offers the same key exchange as the official app 1.189, and X25519 to a relay without it |
 | Privilege of the network process | Worse | Our root process can change `pf`, routes and DNS. The official one cannot |
 | Trust, install, speed of security fixes | Worse | No Developer ID, no notarization, an administrator password, no external audit, only `brew upgrade` |
 | PPPoE, and networks with only IPv6 | Worse | Ombra shows "Offline" there |
@@ -345,7 +345,8 @@ Risks that stay:
     ways 2 and 3 of "If this Mac has no internet" open it in each case.
 11. On a Mac with a hostile process of your user, no install with `sudo` or Homebrew is safe.
 12. The self-test, the check of the app and the count of old connections depend on code of Apple that is not public.
-13. The relay handshake is not post-quantum. A recorded handshake could be opened in the future.
+13. If a relay does not take the post-quantum key exchange, its handshake uses X25519. A recorded handshake could then be opened in
+    the future.
 14. Ombra cannot lock the Mac before the first network comes, because a connect needs a network, as in the official app. To be
     covered from the first packet of a new network, connect before you leave a good network and keep the VPN on, or use the kill
     switch.

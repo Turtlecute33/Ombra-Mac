@@ -201,6 +201,9 @@ After each step:
 sudo pfctl -a $ANCHOR -s labels | awk '$1 == "ombra-loop" { print "loop packets:", $3 }'
 ```
 
+In `detailed.log`, each connect and each move to another network has a line with the ID `Cq7vNs2D` (the socket is connected to the relay)
+and none with `Lp4xWb9H` or `Rw3nKe7T`.
+
 Pass: the tunnel is back in seconds, the exit address stays with Stealth as a rule (look with "Check my Connection"), no leak at the
 router, `ombra-loop` stays 0. In the 30 s the leak lock line stays "Leak lock on".
 
@@ -256,6 +259,10 @@ sudo powermetrics --samplers tasks -i 600000 -n 1 | grep -iE '^name|ombra'   # w
 
 Measure the wakeups connected and disconnected. Also copy a large file to a file server with the VPN on and off.
 
+Core patch C2 (the connected QUIC socket) needs one series more, on Wi-Fi: 5 full uploads in turn with a build without the word
+`"connected-udp"` in `daemon/Cargo.toml` and with it. Record the speed, the CPU time for 1 GB and the ping during the upload. An upload
+that stops or is slower with C2 is a fault of the pause at a full queue (PF-25): take the word out and tell it.
+
 Against the official app: the same city, the same time, 5 or more runs in turn, one app connected at a time. Record download, upload,
 ping under load, and the CPU time of `ombrad` against the official extension for 1 GB. Before each run of the official app, choose
 "Quit and Disconnect" in Ombra and check that `sudo pfctl -a $ANCHOR -s rules` shows no rule.
@@ -272,7 +279,8 @@ sudo tcpdump -ni $IFACE -w /tmp/ombra-t13.pcap host "$RELAY"    # RELAY is the "
 
 In Wireshark, filter `tls.handshake.type == 2` and read the group of the key share. Then `sudo rm /tmp/ombra-t13.pcap`.
 
-Pass: after core patch C1, the group `0x11EC` in both ServerHello messages. Before C1: X25519.
+Pass: the group `0x11EC` in both ServerHello messages (core patch C1). With X25519 the relay does not have the new group: the tunnel is
+good, but the texts about a post-quantum handshake must change.
 
 ### T14: the ways back to the internet (Must)
 

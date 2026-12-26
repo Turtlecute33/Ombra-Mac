@@ -11,8 +11,8 @@ publish = false
 # The exact versions of the lock file of the core, because that file has the security updates (DESIGN §13.4, UD-10). Each crate is
 # already in the tree of the core: DESIGN §12 has the reasons.
 [dependencies]
-# The core, from the submodule. Never change a file in it (DESIGN E8).
-obscuravpn-client = { path = "../core/rust/obscura-core" }
+# The core, from the submodule. Never change a file in it (DESIGN E8). The features are its patches C1 and C2 (DESIGN §5.3.6).
+obscuravpn-client = { path = "../core/rust/obscura-core", features = ["relay-pq", "connected-udp"] }
 # The types of the API in the interface of the core. The same revision as in the Cargo.toml of the core: with another one, Cargo
 # builds two copies, and their types are different.
 obscuravpn-api = { git = "https://github.com/Sovereign-Engineering/obscuravpn-api.git", rev = "e94483e7331b521d4d29ee7411a83e4adeffcc9d" }
