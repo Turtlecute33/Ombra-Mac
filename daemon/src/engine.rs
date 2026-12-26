@@ -1552,7 +1552,7 @@ mod tests {
         for (text, uses) in [
             (include_str!("engine.rs"), vec![]),
             (include_str!("account.rs"), vec![]),
-            (include_str!("bridge.rs"), vec!["sys::utun::{Read, keep, read, write},"]),
+            (include_str!("bridge.rs"), vec!["sys::utun::{MAX_PENDING, Read, keep, read, set_pending, write},"]),
         ] {
             let product = text.split("#[cfg(test)]").next().unwrap().lines().map(str::trim);
             let lines: Vec<_> = product.filter(|line| !line.starts_with("//") && line.contains("sys::")).collect();

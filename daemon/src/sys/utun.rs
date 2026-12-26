@@ -7,12 +7,15 @@ use std::{
     marker::PhantomData,
     mem::offset_of,
     net::{Ipv4Addr, Ipv6Addr},
-    os::fd::{AsRawFd, BorrowedFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
     ptr,
 };
 
 /// How many packets can wait for the reader (`net/if_utun.h`). [P1]
 const UTUN_OPT_MAX_PENDING_PACKETS: c_int = 16;
+/// The most packets that wait for the reader, and the value after `open`. 64 packets are far below the 512 KiB of the socket:
+/// a full socket drops packets, but this limit only pauses the queue (PF-13).
+pub const MAX_PENDING: u32 = 64;
 /// The family header before each packet.
 const HEADER: usize = 4;
 
@@ -98,16 +101,21 @@ pub fn open() -> Result<Device, Error> {
         return Err(Error::last("index of the utun"));
     }
 
-    // After `connect`, because the bind in it sets the value to 1. 64 packets are far below the 512 KiB of the socket: a
-    // full socket drops packets, but this limit only pauses the queue (PF-13).
-    let pending: u32 = 64;
-    // SAFETY: the pointer and the size are of `pending`, which lives during the call.
-    let result = unsafe {
-        let value = (&raw const pending).cast();
-        libc::setsockopt(fd.as_raw_fd(), libc::SYSPROTO_CONTROL, UTUN_OPT_MAX_PENDING_PACKETS, value, size(&pending))
-    };
-    check(result, "UTUN_OPT_MAX_PENDING_PACKETS")?;
+    // After `connect`, because the bind in it sets the value to 1.
+    set_pending(fd.as_fd(), MAX_PENDING).map_err(|error| Error::io("UTUN_OPT_MAX_PENDING_PACKETS", &error))?;
     Ok(Device { name, index, fd })
+}
+
+/// Sets how many packets can wait for the reader in the socket of the device: 1 or more. The next ones wait in the queue of the
+/// interface, which has a line for each flow. The kernel takes a new value at each time, and the call needs no root
+/// (`utun_ctl_setopt` of XNU). It does not wait.
+pub fn set_pending(device: BorrowedFd<'_>, packets: u32) -> io::Result<()> {
+    // SAFETY: the pointer and the size are of `packets`, which lives during the call.
+    let result = unsafe {
+        let value = (&raw const packets).cast();
+        libc::setsockopt(device.as_raw_fd(), libc::SYSPROTO_CONTROL, UTUN_OPT_MAX_PENDING_PACKETS, value, size(&packets))
+    };
+    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 /// All `utun` devices of the Mac, sorted. An error gives an empty list. It needs no root.
@@ -281,12 +289,7 @@ fn c_name<const N: usize>(text: &str) -> [c_char; N] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        mem,
-        os::{fd::AsFd, unix::net::UnixDatagram},
-        thread,
-        time::Duration,
-    };
+    use std::{mem, os::unix::net::UnixDatagram, thread, time::Duration};
 
     const V4: Ipv4Addr = Ipv4Addr::new(10, 75, 76, 77);
     const V6: Ipv6Addr = Ipv6Addr::new(0xfc00, 0xbbbb, 0xbbbb, 0xbb01, 0, 0, 0xc, 0x4c4d);
@@ -486,6 +489,13 @@ mod tests {
         for code in [libc::EBADF, libc::ENXIO, libc::ENOTCONN, libc::ECONNRESET, libc::EIO] {
             assert_eq!(map(code).unwrap_err().raw_os_error(), Some(code));
         }
+    }
+
+    /// The value itself needs a real device, and so root. Here: the call gives the error of the kernel and does not wait.
+    #[test]
+    fn a_socket_that_is_no_utun_refuses_the_limit_of_waiting_packets() {
+        let (device, _kernel) = pair();
+        assert!(set_pending(device.as_fd(), MAX_PENDING).unwrap_err().raw_os_error().is_some());
     }
 
     #[test]

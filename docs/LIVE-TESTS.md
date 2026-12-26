@@ -260,6 +260,11 @@ Before core patch C2 (the connected QUIC socket) goes on again (PF-32): 5 full u
 `"connected-udp"` in `daemon/Cargo.toml` and without it. Record the speed, the CPU time for 1 GB, the ping during the upload, and the
 numbers `flow control` and `early` of `netstat -qq -I en0`.
 
+The line behind the queues of the kernel (PF-34, PF-35): on an uplink of 50 Mbit/s or less (a phone as the modem, or a limit in the
+router), 60 s of upload with `ping -i 0.2 -c 300 1.1.1.1` beside it, 5 runs. Record the speed and the ping p50 and p95, idle and during
+the upload. After it, `ombrad.log` must have no line with `UTUN_OPT_MAX_PENDING_PACKETS`: the kernel took each new limit. On a fast
+uplink, compare 16 and 64 as `MAX_PENDING` in `daemon/src/sys/utun.rs`: speed, CPU time for 1 GB and ping.
+
 Against the official app: the same city, the same time, 5 or more runs in turn, one app connected at a time. Record download, upload,
 ping under load, and the CPU time of `ombrad` against the official extension for 1 GB. Before each run of the official app, choose
 "Quit and Disconnect" in Ombra and check that `sudo pfctl -a $ANCHOR -s rules` shows no rule.

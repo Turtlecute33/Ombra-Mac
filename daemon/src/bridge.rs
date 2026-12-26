@@ -9,7 +9,7 @@
 use crate::{
     control::Event,
     machine::Link,
-    sys::utun::{Read, keep, read, write},
+    sys::utun::{MAX_PENDING, Read, keep, read, set_pending, write},
 };
 use bytes::Bytes;
 use obscuravpn_client::{
@@ -32,7 +32,7 @@ use tokio::{
     io::{Interest, unix::AsyncFd},
     sync::{mpsc, oneshot},
     task,
-    time::{Duration, sleep},
+    time::{Duration, Instant, sleep},
 };
 
 /// The family header before each packet of the device (DESIGN §5.4).
@@ -41,6 +41,12 @@ const HEADER: usize = 4;
 const BATCH: usize = 100;
 /// How soon the reader looks again after a full tunnel. The timer of tokio has steps of 1 ms.
 const ROOM_CHECK: Duration = Duration::from_millis(1);
+/// The data that waits in the socket of the device while the tunnel is full, as time at the rate of the tunnel (PF-34). The
+/// reader looks for room each 1 to 3 ms, so less than 2 ms gives it fewer packets than it can take.
+const PENDING_TIME: Duration = Duration::from_millis(2);
+/// The shortest time that measures the rate of the tunnel. After 2 times of it without an end, a pause was in the period, and
+/// its rate is not that of the tunnel.
+const PENDING_PERIOD: Duration = Duration::from_millis(100);
 
 /// The way of a batch into the tunnel. The type of the core needs a real tunnel, so a test has its own one.
 pub trait Packets: Clone + Send + 'static {
@@ -171,6 +177,48 @@ impl<T: Packets> Link for Tun<T> {
     }
 }
 
+/// The limit of the packets that wait in the socket of the device (`UTUN_OPT_MAX_PENDING_PACKETS`, PF-34). The kernel has a line
+/// for each flow only in front of this socket. In the socket all packets are one line, so a ping waits there behind the packets
+/// of an upload: 64 full-size packets are 66 ms at 10 Mbit/s.
+///
+/// While the tunnel takes all packets, the socket is empty, and the largest limit gives the reader the most packets for each
+/// wakeup. While the tunnel is full, the socket is as full as the limit permits. So the limit is then the number of packets that
+/// the tunnel takes in [`PENDING_TIME`]: 2 at 10 Mbit/s, and the largest one from about 330 Mbit/s.
+struct Pending {
+    limit: u32,
+    /// The start of the period, and what the reader gave to the tunnel in it.
+    since: Instant,
+    packets: u64,
+    /// A look in the period found a tunnel without room, or a batch took all the room.
+    full: bool,
+}
+
+impl Pending {
+    fn new(now: Instant) -> Self {
+        Self { limit: MAX_PENDING, since: now, packets: 0, full: false }
+    }
+
+    /// Counts one batch. It returns the limit when a period ends with a new one.
+    fn batch(&mut self, packets: usize, full: bool, now: Instant) -> Option<u32> {
+        let time = now.saturating_duration_since(self.since);
+        if time > PENDING_PERIOD * 2 {
+            // The reader had no packets for a time, or the tunnel was stopped. The packets of now tell nothing about that time.
+            *self = Self { limit: self.limit, since: now, packets: 0, full: false };
+        }
+        self.packets += packets as u64;
+        self.full |= full;
+        if time < PENDING_PERIOD || time > PENDING_PERIOD * 2 {
+            return None;
+        }
+        // A full tunnel takes each packet that the reader gives it, so the rate of the reader is the rate of the tunnel.
+        let in_time = (u128::from(self.packets) * PENDING_TIME.as_micros()).div_ceil(time.as_micros());
+        let limit = if self.full { u32::try_from(in_time).unwrap_or(MAX_PENDING).clamp(1, MAX_PENDING) } else { MAX_PENDING };
+        let before = self.limit;
+        *self = Self { limit, ..Self::new(now) };
+        (limit != before).then_some(limit)
+    }
+}
+
 /// The task that reads the device. The order of the fields is important: the descriptor closes before `_running` ends the wait of
 /// `Tun::detach`.
 struct Reader<T> {
@@ -193,18 +241,22 @@ impl<T: Packets> Reader<T> {
         let _ = bridge.events.send(Event::ReaderEnded);
     }
 
-    /// Waits until the tunnel has room, and returns the room in bytes (P60). Until then the packets stay in the kernel, which has
-    /// a queue for each flow: a small flow, as a DNS query or a ping, goes first, and TCP slows down with no lost packet. In
-    /// the queue of quinn, all packets wait in one line, and a full queue drops the oldest ones.
+    /// Waits until the tunnel has room, and returns the room in bytes (P60) and if there was a wait. Until then the packets stay
+    /// in the kernel, which has a queue for each flow: a small flow, as a DNS query or a ping, goes first, and TCP slows down
+    /// with no lost packet. In the queue of quinn, all packets wait in one line, and a full queue drops the oldest ones.
     ///
     /// Each look takes the sender of now, and nothing of it stays here between two looks. So a tunnel that ends or changes ends
     /// the wait, and the wait never keeps a tunnel open.
-    async fn room(&self) -> usize {
+    async fn room(&self) -> (usize, bool) {
+        let mut waited = false;
         loop {
             let sender = lock(&self.bridge.sender).clone();
             match sender.map_or(usize::MAX, |sender| sender.room()) {
-                0 => sleep(ROOM_CHECK).await,
-                room => return room,
+                0 => {
+                    waited = true;
+                    sleep(ROOM_CHECK).await;
+                }
+                room => return (room, waited),
             }
         }
     }
@@ -215,13 +267,15 @@ impl<T: Packets> Reader<T> {
     async fn forward(&self) -> io::Error {
         // The one buffer for all packets. Each packet keeps its header in it, because the header comes with the same read.
         let mut packets = PacketBuffer::default();
+        // `None` after a device that refused a limit: it keeps the one that it has.
+        let mut pending = Some(Pending::new(Instant::now()));
         loop {
             let mut ready = match self.device.readable().await {
                 Ok(ready) => ready,
                 Err(error) => return error,
             };
-            let mut room = self.room().await;
-            let (mut foreign, mut empty, mut end) = (0, false, None);
+            let (mut room, waited) = self.room().await;
+            let (mut kept, mut foreign, mut empty, mut end) = (0, 0, false, None);
             for _ in 0..BATCH {
                 let Some(buffer) = packets.buffer().filter(|_| room > 0) else { break };
                 match read(self.device.as_fd(), buffer) {
@@ -229,6 +283,7 @@ impl<T: Packets> Reader<T> {
                         Ok(size) if keep(packet, self.v4, self.v6) => {
                             room = room.saturating_sub(size.into());
                             packets.commit(size);
+                            kept += 1;
                         }
                         _ => foreign += 1,
                     },
@@ -256,6 +311,11 @@ impl<T: Packets> Reader<T> {
             }
             if let Some(error) = end {
                 return error;
+            }
+            let limit = pending.as_mut().and_then(|pending| pending.batch(kept, waited || room == 0, Instant::now()));
+            if let Some(Err(error)) = limit.map(|limit| set_pending(self.device.as_fd(), limit)) {
+                tracing::warn!(step = "UTUN_OPT_MAX_PENDING_PACKETS", code = error.raw_os_error().unwrap_or(0), "failed");
+                pending = None;
             }
             // Packets can still wait, so the next `readable` does not wait. quinn sends at most 20 datagrams each time that its
             // task runs: without this line it gets no turn between two batches (P24).
@@ -457,6 +517,72 @@ mod tests {
         assert_eq!(tunnel.packets(), (0..50).map(|number| packet(V4, number)).collect::<Vec<_>>());
         assert!(tunnel.sizes().iter().all(|size| *size <= 3), "{:?}", tunnel.sizes());
         tun.detach();
+    }
+
+    /// The limit after a period of 100 ms in which the tunnel took `packets`.
+    fn limit_after(packets: usize, full: bool) -> Option<u32> {
+        let start = Instant::now();
+        let mut pending = Pending::new(start);
+        assert_eq!(pending.batch(packets / 2, full, start + PENDING_PERIOD / 2), None, "the period has not ended");
+        pending.batch(packets - packets / 2, false, start + PENDING_PERIOD)
+    }
+
+    #[test]
+    fn a_full_tunnel_gets_the_limit_of_waiting_packets_that_it_takes_in_2_ms() {
+        // Full-size packets at 10, 50 and 300 Mbit/s. One packet is the least that the kernel takes.
+        for (packets, limit) in [(97, 2), (488, 10), (2930, 59), (1, 1), (0, 1)] {
+            assert_eq!(limit_after(packets, true), Some(limit), "{packets}");
+        }
+        // From about 330 Mbit/s it is the largest limit, which the device has from its start: no call.
+        assert_eq!(limit_after(3200, true), None);
+        assert_eq!(limit_after(100_000, true), None);
+        // A tunnel with room keeps the largest limit at each rate.
+        for packets in [0, 97, 3200] {
+            assert_eq!(limit_after(packets, false), None, "{packets}");
+        }
+    }
+
+    #[test]
+    fn the_limit_follows_the_tunnel_and_a_period_with_a_pause_does_not_count() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut pending = Pending::new(start);
+        assert_eq!(pending.batch(488, true, at(100)), Some(10));
+        // The same rate again: no new call.
+        assert_eq!(pending.batch(488, true, at(200)), None);
+        // The tunnel has room again.
+        assert_eq!(pending.batch(488, false, at(300)), Some(MAX_PENDING));
+        assert_eq!(pending.batch(488, false, at(400)), None);
+        // After a pause, the first packets start a new period. Its rate is 20 packets in 100 ms, not 21 in 5 s.
+        assert_eq!(pending.batch(1, true, at(5400)), None);
+        assert_eq!(pending.batch(10, false, at(5450)), None);
+        assert_eq!(pending.batch(10, false, at(5500)), Some(1));
+    }
+
+    /// A pair of sockets refuses the option of the device, so the line of the log shows the call. One thread for all tasks:
+    /// `log_of` sees the events of the reader.
+    #[test]
+    fn only_a_tunnel_that_is_full_changes_the_limit_and_a_refused_limit_stops_nothing() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let traffic = |room: Option<usize>| async move {
+            let (_bridge, mut tun, _events) = data_path();
+            let ((device, kernel), tunnel) = (pair(), Batches::default());
+            tun.attach(device, V4, V6, &tunnel).unwrap();
+            // 3 periods. With `room`, the tunnel is full between two packets.
+            for number in 0..60 {
+                tunnel.set_room(room);
+                arrives(&kernel, &packet(V4, number));
+                until(|| tunnel.packets().len() == usize::from(number) + 1).await;
+                tunnel.set_room(room.map(|_| 0));
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(tun.alive());
+            assert_eq!(tunnel.packets(), (0..60).map(|number| packet(V4, number)).collect::<Vec<_>>());
+        };
+        let ((), lines) = log_of(|| runtime.block_on(traffic(None)));
+        assert_eq!(lines.len(), 0, "{:?}", lines.iter().map(|line| &line.text).collect::<Vec<_>>());
+        let ((), lines) = log_of(|| runtime.block_on(traffic(Some(26))));
+        assert_eq!(lines.iter().map(|line| line.step.as_deref()).collect::<Vec<_>>(), [Some("UTUN_OPT_MAX_PENDING_PACKETS")]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]

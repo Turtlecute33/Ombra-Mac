@@ -6,6 +6,7 @@ Summary:
 3. The best optimisation is `connect()` on the QUIC socket. It needs only public calls. Measured in the lab: 40 % less CPU for each GB up, 9 % less down. The private batch calls add only about 2.5 % more. Do not use them.
 4. A connected socket has three traps: socket errors can stop the QUIC endpoint (PF-26), an address change stops the socket (PF-27), and a full interface queue gives `ENOBUFS` (PF-25). The code must handle all three.
 5. `-C target-cpu=apple-m5` gives no gain and makes a binary that is not safe on other Macs. A LaunchDaemon without `ProcessType` runs with a utility clamp (priority 20, not 31): set `ProcessType` to `Interactive`. Hardware memory tagging costs about 0 to 4 % CPU: turn it on (PF-29).
+6. During an upload, all packets wait in one line behind the queues of the kernel: up to 87 ms at 10 Mbit/s. A limit of the utun socket that follows the rate, and core patch P63, make the ping during an upload shorter on uplinks below about 100 Mbit/s. In the lab model it is 81 ms in place of 160 ms at 10 Mbit/s, and 133 ms in place of 465 ms at 3 Mbit/s, with the same rate. From 300 Mbit/s nothing changes (PF-34, PF-35).
 
 Date: 2026-12-23. Machine: Apple M5 (4 P + 6 E cores), 16 GB, macOS 27.3.1, on AC power.
 All numbers are ESTIMATES for this one Mac. Other agents and an Android emulator ran at the same time (load average 2 to 5), so the numbers are noisy.
@@ -466,6 +467,64 @@ Evidence (2026-12-26, estimates, all on top of C2):
 
 Implication for Ombra Mac: none of the three.
 
+### PF-34: Behind the queues of the interface, the packets of an upload wait in one line. It was up to 87 ms long at 10 Mbit/s.
+Evidence:
+- The kernel has a queue for each flow (FQ-CoDel) in front of the socket of the utun, and a flow that was quiet goes first. Two places behind it have one line for all packets: the socket, with up to `UTUN_OPT_MAX_PENDING_PACKETS` packets (`utun_start`, `XNU:bsd/net/if_utun.c`), and the send queue of the tunnel (core patch P60: 4 ms of data, at least 20 full-size messages).
+- While the tunnel is full, both are full. A ping then waits behind 64 + 20 packets: 87 ms at 10 Mbit/s, 17 ms at 50 Mbit/s, 6 ms at 400 Mbit/s (64 packets and 4 ms) [calculated].
+- The kernel takes a new value of the option at each time, and only three other options of the utun need root (`utun_ctl_setopt`) [read in the code of macOS 26, not tested: it needs root].
+- The stand-in of the lab had 16 packets in its socket. That is the number of the option, the daemon sets 64. So the lab numbers of P60 were too good on slow links. The stand-in now has the 64 and the rule below (`lab/utun.rs` of the core, `LAB_PENDING=64` for the daemon before the rule).
+
+Change 1, in the daemon (`Pending` in `bridge.rs`): while the tunnel is full, the limit is the number of packets that the tunnel takes in 2 ms, from 1 to 64. While the tunnel has room it is 64, as before: the socket is then empty, and a large limit gives the reader the most packets for each wakeup. The 2 ms are more than the reader takes in most looks (it looks each 1 to 3 ms), and they give 64 again from about 330 Mbit/s.
+Change 2, in the core (patch P63): the send queue keeps at least 4 full-size messages, not 20.
+
+Lab, the link model with the stand-in (`lab_utun`, 4 uploads, 3 runs for each side in turn, estimates). Ping p50 and p95 during the upload:
+
+| Uplink, idle ping | 64 packets | Change 1 | Changes 1 and 2, and PF-35 |
+|---|---|---|---|
+| 10 Mbit/s, 44 ms | 160 and 178 ms | 100 and 115 ms | 81 and 93 ms |
+| 50 Mbit/s, 23 ms | 57 and 65 ms | 46 and 53 ms | 45 and 53 ms |
+| 300 Mbit/s, 13 ms | 31 and 36 ms | 31 and 37 ms | 31 and 36 ms |
+| 400 Mbit/s, 13 ms | 20 and 23 ms | 20 and 23 ms | 20 and 23 ms |
+
+- The rate is the same in each row (9.0, 46.9, 282 and 374 Mbit/s).
+- A send queue with at least 3 or 6 messages gives about the same as 4 (79 to 83 ms at 10 Mbit/s, 3 runs).
+- `lab_mac`, the model of the home Wi-Fi (400 Mbit/s, 5 runs for each side): no number changes.
+- Not in the model: the time that the kernel thread needs to move packets into the socket, so the CPU cost of a small limit. The rule gives a small limit only on a slow link, where the CPU is no limit.
+
+Not kept:
+- **A largest limit of 16:** above about 85 Mbit/s the socket would hold less than the 2 ms. The difference is inside the noise of the model (2 runs), and a small value costs more wakeups of the kernel at a high rate. T11 can measure it (`MAX_PENDING`).
+- **A send queue of 2 ms, with a wakeup of the reader when the tunnel has room again:** a queue of 2 ms with the look each millisecond gave 2 ms at 50 Mbit/s and nothing outside the noise at 300 Mbit/s (2 runs). On a Mac that nobody uses, a timer ends up to 2 ms late (PF-30), so 2 ms without the wakeup can leave the sender without data. The wakeup needs one more patch of quinn-proto. Too little for that.
+
+Implication for Ombra Mac: changes 1 and 2. On an uplink of 330 Mbit/s or more, nothing changes.
+VERIFY (owner, T11): an upload on an uplink of 50 Mbit/s or less, with a ping beside it. `ombrad.log` must have no line `UTUN_OPT_MAX_PENDING_PACKETS`.
+
+### PF-35: The limit of the window by delay did not work below 4 Mbit/s.
+Evidence:
+- `MIN_RATE` of `bbr/delay_cap.rs` (core patch P59): below 4 Mbit/s the window got no step down, because a smaller window only moved the queue into the datagram queue of quinn (256 KiB, 0.7 s at 3 Mbit/s).
+- With the reader that asks for room (P60), that queue is short, and the packets wait in the kernel in front of the utun. So the reason is gone for the Mac. Android does not have this limit.
+- Lab, a link of 3 Mbit/s with RTT 60 ms: the window was 3.9 MB (no limit). With a `MIN_RATE` of 0.5 Mbit/s it is about 50 KB.
+
+Lab (`lab_slow_mac` and the link scenarios with `LAB_UTUN=1`, 4 uploads, 2 or 3 runs for each side in turn, estimates). "Before" is build 8. "After" has PF-34 and a `MIN_RATE` of 0.5 Mbit/s (P63):
+
+| Uplink | Ping p50 during the upload, before | After | Rate, before and after |
+|---|---|---|---|
+| 3 Mbit/s, RTT 60 ms | 465 ms | 133 ms | 2.71 and 2.73 Mbit/s |
+| 1 Mbit/s, RTT 150 ms, after a move from the 3 Mbit/s | 1056 ms | 395 ms | 0.82 and 0.83 Mbit/s |
+| 1 Mbit/s, RTT 300 ms | 868 ms | 467 ms | 0.90 and 0.89 Mbit/s |
+| 3 Mbit/s with 30 ms of jitter | 523 ms | 385 ms | 2.72 and 2.73 Mbit/s |
+| 20 Mbit/s, RTT 40 ms | 115 ms | 82 ms | 18.3 and 18.3 Mbit/s |
+| 20 Mbit/s after a move from 300 Mbit/s | 167 ms | 123 ms | 17.9 and 17.9 Mbit/s |
+| 30 Mbit/s with 30 ms of jitter (6 and 14 runs) | 149 ms | 123 ms | 27.0 and 26.1 Mbit/s, the ranges overlap |
+
+- In the first 10 s after the move to 1 Mbit/s the rate was 0.90 and 0.85 Mbit/s.
+- With jitter at 30 Mbit/s the rate is about 3 % lower. 9 of the 14 runs had a send queue with at least 8, 12 or 20 messages, which changed nothing.
+- After an outage of 2, 5 or 12 s, the rate is the same inside the noise (3 runs).
+- Without a reader that asks for room, one upload at 3 Mbit/s has a longer ping with the new value (about 500 against 226 ms, 2 runs). The Mac daemon always asks in Stealth mode.
+- A unit test with the model of `delay_cap.rs` fails with the old value: the queue of a link of 3 Mbit/s stays at 0.9 s.
+
+Implication for Ombra Mac: core patch P63, in the core from `f6c742e`.
+VERIFY (owner): the same test as PF-34, on a link below 4 Mbit/s if there is one.
+
 ---
 
 ## 6. Memory and size
@@ -551,11 +610,13 @@ Gains are estimates from loopback. "Keep" needs a measured gain on the real path
 |---|---|---|---|---|---|
 | 1 | Connect the QUIC socket after the relay race, with the public `sendmsg` | 40 % less CPU/GB up, 9 % down (28 to 30 % and 0 to 12 % at fixed rates) | 80 to 120 lines | Socket errors, address change, `ENOBUFS` (PF-25 to PF-27) | Built, but off: a worse ping on Wi-Fi (PF-32) |
 | 2 | `ProcessType` = `Interactive` | Prevents the utility clamp and a loss under load | 2 lines of plist | None found | Do it |
-| 3 | `UTUN_OPT_MAX_PENDING_PACKETS` = 64 or less | Real batches from the utun; size not known | 1 `setsockopt` | Too long a queue adds delay or loses packets | Measure with root |
+| 3 | `UTUN_OPT_MAX_PENDING_PACKETS` = 64 or less | Real batches from the utun; size not known | 1 `setsockopt` | Too long a queue adds delay or loses packets | 64, and the packets of 2 ms while the tunnel is full (PF-34). Measure 16 against 64 with root |
 | 4 | Runtime with 1 thread, utun writes in the same thread | Fewer wakeups than one worker for each core | Less code than Android | A slow write blocks the receive | Measure against a writer thread |
 | 5 | Short `pf` rule set with `quick` and `keep state` first | Prevents a cost; size not known | None | Belongs to the kill switch design | Measure with root |
 | 6 | `max_transmit_segments` = 10 with a public send loop | About 4 to 6 % (estimate) | About 10 lines | None found | With rank 1 (PF-32) |
 | 7 | QoS `USER_INITIATED` for the data thread | Ping under load, not known | 3 lines | Energy | Measure under load |
+| 8 | A short line behind the queues of the interface: the socket of the utun and the send queue (PF-34) | Ping during an upload below about 100 Mbit/s: 160 to 81 ms at 10 Mbit/s in the model | About 50 lines in the daemon, 1 constant in the core | A kernel that refuses a new value: the old one stays | Built. Owner test T11 |
+| 9 | The limit of the window by delay from 0.5 Mbit/s (PF-35) | Ping during an upload below 4 Mbit/s: 465 to 133 ms at 3 Mbit/s in the model | 1 constant in the core | Few packets in each period of the limit | In core patch P63. Owner test T11 |
 
 Costs that we accept: hardware memory tagging, 0 to 4 % (PF-29).
 
@@ -579,6 +640,7 @@ Rejected:
 3. Which cipher suite does the real relay select? Owner test.
 4. Does the relay ask for fewer ACKs (`frame_rx.ack_frequency`)? This is still open from the Android project.
 5. Closed: the joined timers of launchd do not reach the timers of tokio (PF-30).
+6. Does the kernel of macOS 27 take each new limit of the utun socket, and how long is the ping during an upload on a slow uplink? Owner test T11 (PF-34, PF-35).
 
 Closed by the second review: how much of PF-4 stays with the public `sendmsg` only (all of it up, half down). The question about private system calls is no longer necessary: their gain is about 2.5 %.
 

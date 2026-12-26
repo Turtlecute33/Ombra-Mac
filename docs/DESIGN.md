@@ -63,7 +63,7 @@ Rule: no text of the project says "better protection" or "faster" before the nam
 | E5 | Official words for the state. The lock is a second line. No text claims leak protection unless the self-test passed |
 | E6 | The app can show and copy the account number after an explicit action. The daemon gives it only to the pinned app, on its own command, never in a state and never in a log |
 | E7 | One unsigned `.pkg` (Homebrew cask, or `sudo installer`) |
-| E8 | The core is the git submodule `core/` (the Ombra repo at `874c5a1`). The daemon turns on its patch C1 (owner, 2026-12-26). C2 is in the core, but off (PF-32) |
+| E8 | The core is the git submodule `core/` (the Ombra repo at `f6c742e`). The daemon turns on its patch C1 (owner, 2026-12-26). C2 is in the core, but off (PF-32) |
 | E9 | The root probe is no gate. The first install is the first root test. So each platform assumption that is not proven has a defined behaviour at run time that leaves the Mac usable and tells the truth (§6.17) |
 | E10 | **Direction, 2026-12-25, after the first install.** The owner: the UI "still looks a bit chaotic and too crowded, too much sub text, informations", "reorganize everything and give to the UI a more minimal and original modern approach". The first answer of the lead was a small window with four tabs, a route in one line and an info button for each text. Of this, only the tabs stay (E11) |
 | E11 | **Direction, 2026-12-25, about that answer.** The owner: "super empty and small", "Take more inspo from ombra app, the only thing i really like is the menu on top with the 4 tab", "remove speed in up and down when clicking on the icon in the navbar, i want just essential htings in the UI". The lead reads it as the Ombra style (UI part 0): the four tabs, a larger window, and each page after its screen of Ombra Android: the state in large words, one large round connect control, the route card and the card of the live numbers, cards with a title and one line for each row, and an overview of Settings with a page behind each row. The status menu has no "Live Usage". It changes the choice of UI part 1 (a sidebar with the six official sections, each control with its text on one page). The words of the states, the honesty rules of §8.4 and the rules of the account number (§8.9) do not change |
@@ -317,7 +317,7 @@ The crate is `daemon/`, the binary name is `ombrad`. Line counts are without tes
 | `src/machine.rs` | Makes the system agree with `Want` | `Machine::{reconcile, lock, start_open, unlock, tick, check, check_dns, publish_dns, check_others, set_interface, is_stuck, status}` | 926 |
 | `src/engine.rs` | The core behind `trait Core`, the task for each slow call, the IPC state | `Engine`, `view` | 721 |
 | `src/account.rs` | `AccountInfo` to the fields of C.5 | `account` | 129 |
-| `src/bridge.rs` | `Os` for the core, and the data path | `Bridge`, `Tun` | 242 |
+| `src/bridge.rs` | `Os` for the core, and the data path | `Bridge`, `Tun` | 333 |
 | `src/protocol.rs` | IPC types, JSON, and the checks of each value | `Request`, `Reply`, `Push`, `State`, `Settings`, `Change`, `Place`, `Code` | 884 |
 | `src/ipc.rs` | Rust side of the XPC shim | `listen`, `push`, `app_cdhash` | 160 |
 | `src/files.rs` | State folder, wish, settings, `starts`, safe open, atomic write, log text | see below | 523 |
@@ -326,7 +326,7 @@ The crate is `daemon/`, the binary name is `ombrad`. Line counts are without tes
 | `src/cleanup.rs` | The recovery command. Finds and ends another daemon | `run`, `program`, `end` | 172 |
 | `src/sys/mod.rs` | `trait System`, the only door to root calls, its real type and the values that cross it | see below | 565 |
 | `src/sys/fake.rs` | `FakeSystem`: a small model of the Mac with planned faults. Only in a test build | | 644 |
-| `src/sys/utun.rs` | Device, address, MTU, and the packet helpers of the bridge | `open`, `configure`, `list`, `keep`, `read`, `write` | 280 |
+| `src/sys/utun.rs` | Device, address, MTU, and the packet helpers of the bridge | `open`, `configure`, `list`, `keep`, `read`, `write`, `set_pending`, `MAX_PENDING` | 288 |
 | `src/sys/route.rs` | `PF_ROUTE` messages | `add`, `delete`, `owner` | 183 |
 | `src/sys/dns.rs` | DNS service in the dynamic store | `keys`, `publish`, `withdraw`, `intact` | 80 |
 | `src/sys/cf.rs` | All calls of CoreFoundation and of the dynamic store | `Store`, `watch`, `Queue`, `Value`, `plist_from_xml` | 455 |
@@ -640,7 +640,7 @@ The core is not edited in this repo (E8). Each row needs a change in the Ombra r
 2. `ioctl(CTLIOCGINFO=0xc0644e03)` with `"com.apple.net.utun_control"`.
 3. `connect` with unit 0. The kernel gives a free number.
 4. `getsockopt(SYSPROTO_CONTROL, UTUN_OPT_IFNAME=2)` gives the name. Never assume a number.
-5. `setsockopt(SYSPROTO_CONTROL, UTUN_OPT_MAX_PENDING_PACKETS=16, 64)`. This is after `connect`, because the bind sets it to 1 (PF-13). [P1]
+5. `setsockopt(SYSPROTO_CONTROL, UTUN_OPT_MAX_PENDING_PACKETS=16, 64)`. This is after `connect`, because the bind sets it to 1 (PF-13). The reader changes the value while the tunnel is full (PF-34). [P1]
 
 **Configure** on two helper sockets (`AF_INET`, `AF_INET6`, datagram), one time for each device:
 
@@ -653,8 +653,9 @@ The core is not edited in this repo (E8). Each row needs a change in the Ombra r
 **Reader.** One tokio task with `AsyncFd`. It is the logic of `android/tunnel.rs` in the core (P4, P24):
 - One batch has 100 reads at most, as many as the `PacketBuffer` of the core holds. It ends sooner if the device is empty. The limit counts reads and not packets, so that a flood of foreign packets cannot hold the one worker. Each read includes the 4-byte header.
 - Take the slice from byte 4. Drop the packet if its source is not the tunnel address: `keep(packet, v4, v6)` reads bytes 12 to 16 for IPv4 and 8 to 24 for IPv6. A short packet or another version is dropped.
-- Before each batch, ask `QuicWgConnPacketSender::room`. While the send queue of the tunnel holds 4 ms of data (at least 20 and at most 145 full-size packets), do not read, and look again each millisecond, with the sender of that time. A batch ends when it fills the room. The packets then wait in the queue of the interface (FQ-CoDel of macOS), where each flow has its own queue, a quiet flow goes first, and TCP slows down with no lost packet. Handshakes, keepalives and liveness probes go directly to the core and never wait here (core patch P60).
+- Before each batch, ask `QuicWgConnPacketSender::room`. While the send queue of the tunnel holds 4 ms of data (at least 4 and at most 145 full-size packets), do not read, and look again each millisecond, with the sender of that time. A batch ends when it fills the room. The packets then wait in the queue of the interface (FQ-CoDel of macOS), where each flow has its own queue, a quiet flow goes first, and TCP slows down with no lost packet. Handshakes, keepalives and liveness probes go directly to the core and never wait here (core patches P60 and P63).
 - Give the batch to `QuicWgConnPacketSender::send` one time. If the device is not empty then, yield.
+- The kernel has a queue for each flow only in front of the socket of the device. In the socket all packets are one line, so a ping waits there behind the packets of an upload: 64 full-size packets are 66 ms at 10 Mbit/s. So the reader sets the limit of that line with `set_pending` (PF-34). While the tunnel has room, the line is empty, and the limit is 64, which gives the reader the most packets for each wakeup. While the tunnel is full, the limit is the number of packets that the tunnel takes in 2 ms, at least 1 and at most 64: 2 at 10 Mbit/s, and 64 from about 330 Mbit/s. The reader counts its packets in periods of 100 to 200 ms. A period is "full" if a look found no room or a batch took all the room. After a longer time without an end, a new period starts and the limit stays. A device that refuses a value keeps its last one: the log gets one line, and the reader does not ask again.
 - The sender is behind a mutex, which the reader takes two times for each batch: for the room and for the send. The two addresses are values of the reader, because a live device never changes them (§5.3.5).
 - The MTU of the device is the one of the config: 1280, or up to 1420 in Speed mode.
 - `EAGAIN`, `EINTR` and `ENOBUFS` do not end the reader. After the last two it gives its batch and yields, and then reads again. Each other error and a read of 0 bytes end it and send `ReaderEnded` to `Control`.
@@ -1652,13 +1653,15 @@ No system change for an equal config (§5.3.5). The state comes by push. The rel
 - Idle target, connected and with no window: 2 to 3 wakeups each second (estimate). One of them is `traffic` for the arrows of the icon (EX-37). It stops when the display sleeps. The 5 s look adds 0.2 and starts `pfctl` two times (about 8 ms, estimate).
 - In default mode, each packet of the local network walks the rules, because they keep no state (N1). T11 measures the cost for a large copy to a file server.
 - Memory tagging costs 0 to 4 % CPU (PF-29, estimate).
+- While the tunnel is full, the socket of the `utun` holds the packets of 2 ms, not 64 packets (§5.4, PF-34). The send queue of the core keeps at least 4 packets, not 20, and its limit of the window by delay works from 0.5 Mbit/s, not from 4 Mbit/s (core patch P63, PF-35). In the lab model, the ping during an upload is about 81 ms in place of 160 ms on an uplink of 10 Mbit/s, 45 ms in place of 56 ms on 50 Mbit/s, and 133 ms in place of 465 ms on 3 Mbit/s, with the same rate (4 flows, 2 or 3 runs in turn, estimates, idle 44, 23 and 66 ms). From about 330 Mbit/s nothing changes. The model has no real `utun`: T11 measures it.
 
 ### 11.2 Waits for a measurement
 | Change | Expected gain (lab, estimate) | Condition |
 |---|---|---|
 | C2: a QUIC socket that is connected to the relay (core patch P62, feature `connected-udp`), and up to 10 packets for each send | 44 % less CPU for each GB up, 9 % down (lab). On Wi-Fi 13 % and 11 % | On Wi-Fi the ping during an upload was worse (PF-32). The protections are in the patch: `ENOBUFS` becomes `WouldBlock` (PF-25), no socket error ends the tunnel (PF-26), an address change makes a new socket (PF-27) |
 | Writer thread for `utun` | Not known | T11 |
-| Other pending value: 1, 16, 64 | With a full tunnel (P60) these packets wait in one line, also a ping: 13 ms at 50 Mbit/s with 64, 1.6 ms at 400 Mbit/s | T11: speed and CPU with 16 and 64. A small value costs more wakeups of the kernel |
+| A largest pending value of 16 in place of 64 (`MAX_PENDING`) | Only above about 85 Mbit/s, where the rule of PF-34 gives more than 16: 64 packets are 1.6 ms at 400 Mbit/s, 16 are 0.4 ms. In the lab model the difference is inside the noise | T11: speed and CPU with 16 and 64. A small value costs more wakeups of the kernel |
+| A wakeup of the reader when the tunnel has room again, in place of a look each millisecond. The send queue can then hold 2 ms of data, not 4 ms | About 2 ms of ping during an upload (lab with a queue of 2 ms and the look each millisecond: 2 ms at 50 Mbit/s, inside the noise at 300 Mbit/s) | It needs one more patch of quinn-proto. Only if T11 shows that the wait for room is a large part of the delay |
 
 Rejected with a measurement: CPU flags, private batch calls, PGO, another cipher order, another allocator (PF section 8), `LegacyTimers` and exact timers (PF-30), fewer ACKs of the relay and small packets that wait behind large ones (PF-33).
 
@@ -1699,7 +1702,7 @@ Ombra-Mac/
   CLAUDE.md   AGENTS.md -> CLAUDE.md   README.md   LICENSE   .gitignore   .gitmodules
   Package.swift
   Sources/OmbraKit/        Sources/Ombra/{App,StatusItem,Views,UI}/        Sources/OmbraShots/        Tests/OmbraKitTests/
-  core/                    git submodule: the Ombra repo at 874c5a1 (E8). Used: core/rust/
+  core/                    git submodule: the Ombra repo at f6c742e (E8). Used: core/rust/
   daemon/                  Cargo.toml Cargo.lock .cargo/config.toml rust-toolchain.toml rustfmt.toml build.rs sandbox.sb csrc/ src/
   fixtures/                ipc.json (tests of both languages), pf/*.conf (the forms of the rules)
   packaging/               scripts/{preinstall,postinstall} hardening.entitlements ombra.rb.in test/run.sh
@@ -1820,7 +1823,7 @@ The release has a check list: each "the README says" of this document is in the 
 | `files` | The table of `wanted` in §5.9, with another boot ID and with a boot ID that cannot be read. A stop after the first of the two writes of the kill switch, in both directions, then a start with another boot ID. A damaged `killSwitch`, also without a wish. `login-user` and `open-start`: stored, damaged, absent. An access list on the folder. A refused config, lock file and log. A link, a pipe, a folder, two links and another owner in place of each file. What a log out resets, deletes and keeps |
 | `main` | Start order for each kind of folder and wish: with the wish on, `pf_load` is the first system call, with the stored `lan`. With `open-start` in default mode, only the anchor is emptied. The folder of `postinstall` locks with the closed values. A second daemon with our path gets `SIGKILL`, another holder no signal. A fault of the group, of the config or of the sandbox, and three short runs, give recovery mode. Status 1 for a pin error, a build without the hash, and the end of the listener. The order of the steps in the source. The real core behind the real `Control` in the profile |
 | `engine`, `account` | `view` as a table: status samples to the IPC state, the order of the problems, only the permitted problems in the phase `off`, `unknownExit`, a dead reader. The real core against a false service: login, new account, referral, a disk that does not write. The settings push after a login. A new list gives a push. Each case of `accountPaymentState.ts`. `mine` for the same, another and no user. `blocked` gives `connecting` and `lockFailed` |
-| `bridge` | With a pair of sockets: filter, batches, order, end of the reader, no copy of the descriptor after `detach` |
+| `bridge` | With a pair of sockets: filter, batches, order, end of the reader, no copy of the descriptor after `detach`. The limit of waiting packets for each rate, and a call for it only after a full tunnel |
 | `log` | An event with an address or a number in a field gives a line without it. An event without `message_id`. The size limits. The first lines of `log` have no setting value. The detailed log: all fields, and the test account number in no line of it. A panic gives only its place. Each message of the daemon is a fixed text, and only `pf.rs` uses the field `text` |
 | `cleanup` | Order of the steps, a wish that the daemon stores before its end, missing folder, wrong folder, no running daemon, a running daemon that holds no record lock, no signal to a group or to launchd |
 | source search | The words of §5.1 are in no file of `src/`. `engine.rs`, `account.rs` and `bridge.rs` do not use `sys` |
@@ -1874,7 +1877,7 @@ The first install is the test (E9). M0 had a root probe with the steps P1 to P10
 
 | ID | Assumption | A fault shows in | Change of the design |
 |---|---|---|---|
-| P1 | `utun`: unit 0, MTU, addresses, header, 64 waiting packets | Log: `connect of the utun`, `UTUN_OPT_MAX_PENDING_PACKETS`, `SIOCAIFADDR` | Only the option fails: remove it, one packet for each wakeup. Else there is no VPN |
+| P1 | `utun`: unit 0, MTU, addresses, header, 1 to 64 waiting packets, and a new value at each time | Log: `connect of the utun`, `UTUN_OPT_MAX_PENDING_PACKETS`, `SIOCAIFADDR` | Only the option fails: remove it, one packet for each wakeup. Else there is no VPN |
 | P2 | The kernel evaluates our anchor. The group rule matches TCP and UDP. The texts of `-E`, `-s rules`, `-s nat` and `-s labels` and both sysctls are as in the parsers. DHCP rules, fragments | T1, T2, T18. Log: `self-test`, `format of pfctl`, `filter state`, `probe_own` | Group: use a table of relay and API addresses, loaded before the tunnel becomes active (`get_cached_relay_list`, `config().dns_cache`, CI-14). Then each program can reach these addresses outside the tunnel (MT-11), and §9.4 must say it. A text is different: correct the parser. Sysctls do not change: the lock cannot stop new user-space flows, so "protected" goes away from all texts |
 | P3 | `pfctl -f /etc/pf.conf` keeps our rules | T2, T3 | An own line in `/etc/pf.conf`, or a check each second in the first minute after a boot |
 | P4 | The four `/1` routes and the host route win over foreign ones with the same prefix. The scoped route stays. Two devices at one time work, and no old address stays after Replace | T5, T7, T22. Log: `route_add`, `limit of route repairs` | Scoped lookup: add a scoped default route and keep it current, as Mullvad does (about 80 lines). Two devices fail: close the old one first, and §9.4 item 2 names the gap for each connect |
@@ -1947,6 +1950,14 @@ The owner installed the package of 16.4 and asked for two changes (E12). The kit
 - The windows of `ombra-shots` have a pointer position that is far away. Before, the pointer of the user made a tab or a row of a picture lighter.
 - The owner sees the pages with the service after he installs the new package. The package of this state has `CFBundleVersion` 4.
 - `scripts/test.zsh` does not run three Rust tests while the VPN of an installed Ombra is on: they read the network of this Mac and need one that is not ours. Its line says so.
+
+### 16.6 The line behind the queues of the kernel, 2026-12-26
+After the release of build 8, a review of the performance asked which queue makes the ping long during an upload. The daemon changed in `bridge.rs` and `sys/utun.rs` (§5.4, PF-34), and the core moved from `874c5a1` to `f6c742e` (patch P63). The app did not change. The package of this state has `CFBundleVersion` 9.
+
+- While the tunnel is full, the reader sets the limit of waiting `utun` packets to the number that the tunnel takes in 2 ms. Before, it was 64 at each rate.
+- Proofs: 4 new tests (3 in `bridge`, 1 in `sys/utun`), and `scripts/test.zsh` passes its 23 checks with 430 Rust tests. The numbers are from the link model of the core (PF-34), which has no real `utun`.
+- No agent tested the call on a real `utun`, which needs root, or a number on a real link: T11.
+- Core patch P63: the send queue of §5.4 keeps at least 4 full-size packets, not 20 (PF-34), and the limit of the window by delay works from 0.5 Mbit/s (PF-35). The core has 1 new test for it.
 
 ## 17. Open for the owner
 
