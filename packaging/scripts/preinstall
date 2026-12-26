@@ -1,0 +1,94 @@
+#!/bin/sh
+# Installer runs this file as root before it writes the app (DESIGN §6.1 step 2).
+# All checks come first. The old daemon stops last, so a failed check changes nothing (PI-13, OR-13).
+set -u
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+umask 077
+
+app='Ombra'
+# The service, and the name of the daemon next to this file and in helper_dir.
+label='app.ombra.mac.daemon'
+plist_dir='/Library/LaunchDaemons'
+helper_dir='/Library/PrivilegedHelperTools'
+state_dir='/Library/Application Support/Ombra'
+
+# Only for packaging/test/run.sh: a prefix for each file and each program below. A run as root ignores it, so nobody can
+# redirect an install. The user ID comes from the real program, and an empty answer is not above 0.
+root=
+if [ "${OMBRA_PKG_TEST:-}" = 1 ] && [ "$(/usr/bin/id -u)" -gt 0 ]; then
+  root=${OMBRA_PKG_ROOT:-}
+fi
+
+# The ways out have the same words as in DESIGN §5.13. No script opens the lock by itself. Not a here-document: the shell
+# writes its text to a file, and this fails on a full disk.
+fail() {
+  echo "The installation of $app stopped: $1
+If this Mac has no internet, use one of these ways:
+1. Disconnect in the menu of $app.
+2. In Terminal: sudo $helper_dir/$label --cleanup
+   If this file is gone: sudo pfctl -a com.apple/000.ombra -F all
+3. Turn off $app in System Settings > General > Login Items, then restart this Mac." >&2
+  exit 1
+}
+
+# A user who can write to one of these folders can replace a program that runs as root, or rename the state folder. Without
+# this folder the wish is off. The mode does not show an access list: ls prints one more line for each of its entries.
+check_folder() {
+  case $("$root/usr/bin/stat" -f '%HT:%u:%Sp' "$root$1") in
+    Directory:0:d????-??-?) ;;
+    *) fail "$1 is not a folder of root that only root can change. Repair it with: sudo chown root \"$1\"; sudo chmod go-w \"$1\"" ;;
+  esac
+  [ "$("$root/bin/ls" -lde "$root$1" | "$root/usr/bin/wc" -l)" -eq 1 ] ||
+    fail "$1 has an access list. Remove it with: sudo chmod -N \"$1\""
+}
+
+[ "$("$root/usr/bin/uname" -m)" = arm64 ] || fail "$app needs a Mac with Apple silicon."
+
+version=$("$root/usr/bin/sw_vers" -productVersion)
+[ "${version%%.*}" -ge 27 ] || fail "$app needs macOS 27 or later."
+
+# Installer puts the app into this folder if a different app has the name (MP-5).
+localized="/Applications/$app.localized"
+if [ -e "$root$localized" ] || [ -L "$root$localized" ]; then
+  fail "Delete $localized, then install again."
+fi
+
+check_folder "${state_dir%/*}"
+check_folder "$plist_dir"
+if [ -e "$root$helper_dir" ] || [ -L "$root$helper_dir" ]; then
+  check_folder "$helper_dir"
+fi
+
+# The last check writes the new daemon next to the old one, and postinstall only gives it the name. So a full disk stops the
+# install here, while the old app, the old daemon and its job are complete (code-pre-sandbox PS-10). $1 is the reason.
+new="$root$helper_dir/$label.new"
+fail_without_new() {
+  "$root/bin/rm" -f "$new"
+  fail "$1"
+}
+# The daemon is next to this file in the package (DESIGN §13.5).
+source=$(CDPATH='' cd -P -- "$("$root/usr/bin/dirname" -- "$0")" && pwd -P)/$label
+if [ ! -f "$source" ] || [ -L "$source" ]; then
+  fail "the package has no daemon."
+fi
+if [ ! -d "$root$helper_dir" ]; then
+  { "$root/bin/mkdir" -m 0755 "$root$helper_dir" && "$root/usr/sbin/chown" root:wheel "$root$helper_dir"; } ||
+    fail "$helper_dir cannot be made."
+fi
+# A file that cat makes has no quarantine attribute (MP-22).
+{ "$root/bin/rm" -f "$new" &&
+  "$root/bin/cat" <"$source" >"$new" &&
+  "$root/usr/sbin/chown" root:wheel "$new" &&
+  "$root/bin/chmod" 0755 "$new"; } || fail_without_new "$helper_dir/$label cannot be written."
+
+# An error is normal here: a first install has no job. bootout can return before the job is gone (PL-15). An old daemon that
+# does not end stops the install before Installer writes a file.
+"$root/bin/launchctl" bootout "system/$label" 2>/dev/null
+seconds=0
+while "$root/bin/launchctl" print "system/$label" >/dev/null 2>&1; do
+  [ "$seconds" -lt 15 ] || fail_without_new "the old service did not end in 15 seconds."
+  "$root/bin/sleep" 1
+  seconds=$((seconds + 1))
+done
+exit 0

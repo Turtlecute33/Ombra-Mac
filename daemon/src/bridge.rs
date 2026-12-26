@@ -1,0 +1,518 @@
+//! The data path between the `utun` and the core (DESIGN §4.3, §5.4), and the config calls of the core (DESIGN §5.3.5).
+//! `Bridge` is the `Os` of the core: the tokio worker calls it. `Tun` is the `Link` of `Machine`: the main thread calls it. Both
+//! share one device. All packet code runs on the one tokio worker, so nothing here may wait: no queue, and each lock is held for
+//! one batch at most.
+//!
+//! This file never uses the module `sys`, because the later split into two processes cuts here (F10). The only exception are the
+//! packet helpers of the `utun` (SC-5). A test in `engine.rs` searches for it.
+
+use crate::{
+    control::Event,
+    machine::Link,
+    sys::utun::{Read, keep, read, write},
+};
+use bytes::Bytes;
+use obscuravpn_client::{
+    network_config::OsNetworkConfig,
+    os::{os_trait::Os, packet_buffer::PacketBuffer},
+    quicwg::QuicWgConnPacketSender,
+    tokio::AbortOnDrop,
+};
+use std::{
+    io,
+    net::{Ipv4Addr, Ipv6Addr},
+    os::fd::{AsFd, OwnedFd},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+        mpsc as channel,
+    },
+};
+use tokio::{
+    io::{Interest, unix::AsyncFd},
+    sync::{mpsc, oneshot},
+    task,
+};
+
+/// The family header before each packet of the device (DESIGN §5.4).
+const HEADER: usize = 4;
+/// The reads of one batch, as many as the packets that `PacketBuffer` holds (`os/packet_buffer.rs:3` of the core).
+const BATCH: usize = 100;
+
+/// The way of a batch into the tunnel. The type of the core needs a real tunnel, so a test has its own one.
+pub trait Packets: Clone + Send + 'static {
+    /// Takes all packets and does not wait. It drops them if the tunnel is gone.
+    fn send<'a>(&self, packets: impl Iterator<Item = &'a [u8]>);
+}
+
+impl Packets for QuicWgConnPacketSender {
+    fn send<'a>(&self, packets: impl Iterator<Item = &'a [u8]>) {
+        // The method of the type, not this one. It locks WireGuard one time for the batch (`quicwg.rs:382`, `:629`).
+        QuicWgConnPacketSender::send(self, packets);
+    }
+}
+
+/// The `Os` of the core. Its config calls go to `Control`, its packets go to the open device at once.
+pub struct Bridge<T = QuicWgConnPacketSender> {
+    events: mpsc::UnboundedSender<Event<T>>,
+    /// The open device, for the writer. It is not the lock of the reader, so the two directions never wait for each other.
+    device: Mutex<Option<Arc<OwnedFd>>>,
+    /// Where the reader sends its packets. `None`: it drops them.
+    sender: Mutex<Option<T>>,
+    /// Packets of the device that the source filter dropped, and packets that the device did not take. Both since `attach`.
+    foreign: AtomicU64,
+    unwritten: AtomicU64,
+}
+
+impl<T: Packets> Bridge<T> {
+    /// `Bridge` goes to `Engine::new`, `Tun` to `Machine::new`. There is no device yet: until the first `attach`, all packets of
+    /// the core are dropped.
+    pub fn new(events: mpsc::UnboundedSender<Event<T>>) -> (Arc<Self>, Tun<T>) {
+        let (device, sender) = (Mutex::new(None), Mutex::new(None));
+        let bridge = Arc::new(Self { events, device, sender, foreign: AtomicU64::new(0), unwritten: AtomicU64::new(0) });
+        (bridge.clone(), Tun { bridge, reader: None })
+    }
+
+    /// Writes the packets in their order, in the calling thread (PF-16). An error drops only its packet.
+    fn write(&self, packets: impl Iterator<Item = Bytes>) {
+        let device = lock(&self.device);
+        let Some(device) = &*device else { return };
+        for packet in packets {
+            if let Err(error) = write(device.as_fd(), &packet)
+                && self.unwritten.fetch_add(1, Ordering::Relaxed) == 0
+            {
+                // Only the first one of a device. `detach` writes the count.
+                tracing::warn!(step = "write to the utun", code = error.raw_os_error().unwrap_or(0), "failed");
+            }
+        }
+    }
+}
+
+impl Os for Bridge {
+    /// Waits for the answer of `Control`. The core never calls it again before the end (`os/os_trait.rs:10`). After `Err` it tries
+    /// again by itself (CI-12).
+    async fn set_os_network_config(&self, config: OsNetworkConfig, sender: QuicWgConnPacketSender) -> Result<(), ()> {
+        let (reply, answer) = oneshot::channel();
+        self.events.send(Event::Config(config, sender, reply)).map_err(drop)?;
+        // `Control` dropped the reply: the config is not applied.
+        answer.await.unwrap_or(Err(()))
+    }
+
+    /// Does nothing, so that the core can never open the lock. Only `Control` closes the device.
+    async fn unset_os_network_config(&self) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn packet_for_os(&self, packet: Bytes) {
+        self.write([packet].into_iter());
+    }
+
+    /// The core holds no lock of its own during this call (`quicwg.rs:732`). The end of `drain` empties the list in each case.
+    fn packets_for_os(&self, packets: &mut Vec<Bytes>) {
+        self.write(packets.drain(..));
+    }
+}
+
+/// The device of the tunnel, as `Machine` uses it.
+pub struct Tun<T = QuicWgConnPacketSender> {
+    bridge: Arc<Bridge<T>>,
+    /// The reader task, and the other end of its `_running`: it closes when the reader has closed its descriptor.
+    reader: Option<(AbortOnDrop, channel::Receiver<()>)>,
+}
+
+impl<T: Packets> Link for Tun<T> {
+    type Sender = T;
+
+    fn alive(&self) -> bool {
+        self.reader.as_ref().is_some_and(|(_, ended)| ended.try_recv() == Err(channel::TryRecvError::Empty))
+    }
+
+    /// Only inside the tokio runtime.
+    fn attach(&mut self, device: OwnedFd, v4: Ipv4Addr, v6: Ipv6Addr, sender: &T) -> io::Result<()> {
+        let device = Arc::new(device);
+        // SAFETY: the `AsyncFd` owns a clone of the `Arc`. So the descriptor stays open and is the same one for all its life.
+        let watched = unsafe { AsyncFd::register_with_interest(device.clone(), Interest::READABLE) }?;
+        let (running, ended) = channel::channel();
+        let reader = Reader { device: watched, bridge: self.bridge.clone(), v4, v6, _running: running };
+        self.set_sender(Some(sender));
+        *lock(&self.bridge.device) = Some(device);
+        self.reader = Some((tokio::spawn(reader.run()).into(), ended));
+        Ok(())
+    }
+
+    /// One batch that the reader has already can still go to the old sender.
+    fn set_sender(&mut self, sender: Option<&T>) {
+        *lock(&self.bridge.sender) = sender.cloned();
+    }
+
+    /// It waits for the tokio worker, which must be another thread. The worker never waits, so this takes less than one batch.
+    fn detach(&mut self) {
+        self.set_sender(None);
+        // The writer holds this lock for its full batch, so after this line no write runs.
+        *lock(&self.bridge.device) = None;
+        if let Some((task, ended)) = self.reader.take() {
+            drop(task);
+            let _ = ended.recv();
+        }
+        let [foreign, unwritten] = [&self.bridge.foreign, &self.bridge.unwritten].map(|count| count.swap(0, Ordering::Relaxed));
+        if foreign + unwritten > 0 {
+            tracing::info!(foreign, unwritten, "dropped packets");
+        }
+    }
+}
+
+/// The task that reads the device. The order of the fields is important: the descriptor closes before `_running` ends the wait of
+/// `Tun::detach`.
+struct Reader<T> {
+    device: AsyncFd<Arc<OwnedFd>>,
+    bridge: Arc<Bridge<T>>,
+    /// The addresses of the device. They never change (DESIGN §5.3.5), so they are not behind the lock of the sender.
+    v4: Ipv4Addr,
+    v6: Ipv6Addr,
+    /// Nobody sends on it. Its end is the sign that the reader does not run any more.
+    _running: channel::Sender<()>,
+}
+
+impl<T: Packets> Reader<T> {
+    async fn run(self) {
+        let error = self.forward().await;
+        tracing::warn!(step = "read of the utun", code = error.raw_os_error().unwrap_or(0), "failed");
+        let bridge = self.bridge.clone();
+        // First the end, then the event: `alive` must be false when `Control` looks.
+        drop(self);
+        let _ = bridge.events.send(Event::ReaderEnded);
+    }
+
+    /// Reads until the device is empty or a batch is full, and gives the batch to the tunnel. The logic of `android/tunnel.rs:84`
+    /// of the core (P4, P24). It ends only with an error of the device.
+    async fn forward(&self) -> io::Error {
+        // The one buffer for all packets. Each packet keeps its header in it, because the header comes with the same read.
+        let mut packets = PacketBuffer::default();
+        loop {
+            let mut ready = match self.device.readable().await {
+                Ok(ready) => ready,
+                Err(error) => return error,
+            };
+            let (mut foreign, mut empty, mut end) = (0, false, None);
+            for _ in 0..BATCH {
+                let Some(buffer) = packets.buffer() else { break };
+                match read(self.device.as_fd(), buffer) {
+                    Ok(Read::Packet(packet)) => match u16::try_from(HEADER + packet.len()) {
+                        Ok(size) if keep(packet, self.v4, self.v6) => packets.commit(size),
+                        _ => foreign += 1,
+                    },
+                    Ok(Read::Empty) => {
+                        ready.clear_ready();
+                        empty = true;
+                        break;
+                    }
+                    Ok(Read::Again) => break,
+                    Err(error) => {
+                        end = Some(error);
+                        break;
+                    }
+                }
+            }
+            if !packets.is_empty() {
+                let batch = packets.take_iter().map(|packet| &packet[HEADER..]);
+                let sender = lock(&self.bridge.sender).clone();
+                if let Some(sender) = sender {
+                    sender.send(batch);
+                }
+            }
+            if foreign > 0 {
+                self.bridge.foreign.fetch_add(foreign, Ordering::Relaxed);
+            }
+            if let Some(error) = end {
+                return error;
+            }
+            // Packets can still wait, so the next `readable` does not wait. quinn sends at most 20 datagrams each time that its
+            // task runs, and its queue holds less than two batches: without this line it drops packets of an upload (P24).
+            if !empty {
+                task::yield_now().await;
+            }
+        }
+    }
+}
+
+/// A panic ends the daemon (`panic = "abort"`), so a poisoned lock exists only in tests.
+fn lock<V>(mutex: &Mutex<V>) -> MutexGuard<'_, V> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{control::Events, sys::fake::log_of};
+    use obscuravpn_client::network_config::DnsContentBlock;
+    use std::{
+        fs::File,
+        os::{fd::AsRawFd, unix::net::UnixDatagram},
+        sync::Weak,
+        time::Duration,
+    };
+
+    const V4: Ipv4Addr = Ipv4Addr::new(10, 75, 76, 77);
+    const V6: Ipv6Addr = Ipv6Addr::new(0xfc00, 0xbbbb, 0xbbbb, 0xbb01, 0, 0, 0xc, 0x4c4d);
+    const FOREIGN: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 7);
+
+    /// In place of the tunnel: it keeps the packets of each batch.
+    #[derive(Clone, Default)]
+    struct Batches(Arc<Mutex<Vec<Vec<Vec<u8>>>>>);
+
+    impl Packets for Batches {
+        fn send<'a>(&self, packets: impl Iterator<Item = &'a [u8]>) {
+            lock(&self.0).push(packets.map(<[u8]>::to_vec).collect());
+        }
+    }
+
+    impl Batches {
+        fn sizes(&self) -> Vec<usize> {
+            lock(&self.0).iter().map(Vec::len).collect()
+        }
+
+        fn packets(&self) -> Vec<Vec<u8>> {
+            lock(&self.0).concat()
+        }
+    }
+
+    /// An IPv4 packet with a number as its content.
+    fn packet(source: Ipv4Addr, number: u16) -> Vec<u8> {
+        let mut packet = vec![0; 20];
+        packet[0] = 0x45;
+        packet[12..16].copy_from_slice(&source.octets());
+        packet.extend(number.to_be_bytes());
+        packet
+    }
+
+    /// A pair of sockets in place of the device and the kernel, with room for some thousand small packets.
+    fn pair() -> (OwnedFd, UnixDatagram) {
+        let (device, kernel) = UnixDatagram::pair().unwrap();
+        device.set_nonblocking(true).unwrap();
+        kernel.set_nonblocking(true).unwrap();
+        let size: libc::c_int = 1 << 20;
+        for socket in [&device, &kernel] {
+            for option in [libc::SO_RCVBUF, libc::SO_SNDBUF] {
+                // SAFETY: the pointer and the length are of `size`, which lives during the call.
+                let result = unsafe { libc::setsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, option, (&raw const size).cast(), 4) };
+                assert_eq!(result, 0);
+            }
+        }
+        (device.into(), kernel)
+    }
+
+    /// The kernel gives a packet to the reader.
+    fn arrives(kernel: &UnixDatagram, packet: &[u8]) {
+        kernel.send(&[&[0, 0, 0, 2], packet].concat()).unwrap();
+    }
+
+    async fn until(condition: impl Fn() -> bool) {
+        for _ in 0..5000 {
+            if condition() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        panic!("the condition did not become true in 5 s");
+    }
+
+    fn data_path() -> (Arc<Bridge<Batches>>, Tun<Batches>, mpsc::UnboundedReceiver<Event<Batches>>) {
+        let (events, received) = mpsc::unbounded_channel();
+        let (bridge, tun) = Bridge::new(events);
+        (bridge, tun, received)
+    }
+
+    fn descriptor<T>(bridge: &Bridge<T>) -> Weak<OwnedFd> {
+        Arc::downgrade(lock(&bridge.device).as_ref().unwrap())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn the_reader_gives_batches_of_100_in_order_without_the_header_and_without_foreign_packets() {
+        let (bridge, mut tun, _events) = data_path();
+        let ((device, kernel), tunnel) = (pair(), Batches::default());
+        for number in 0..250 {
+            arrives(&kernel, &packet(V4, number));
+        }
+        for number in 0..30 {
+            arrives(&kernel, &packet(FOREIGN, number));
+        }
+        // A datagram without a packet, and the other family.
+        kernel.send(&[0, 0]).unwrap();
+        let mut v6 = vec![0; 40];
+        v6[0] = 0x60;
+        v6[8..24].copy_from_slice(&V6.octets());
+        arrives(&kernel, &v6);
+        tun.attach(device, V4, V6, &tunnel).unwrap();
+        until(|| tunnel.packets().len() == 251).await;
+        let mut expected: Vec<_> = (0..250).map(|number| packet(V4, number)).collect();
+        expected.push(v6);
+        assert_eq!(tunnel.packets(), expected);
+        assert_eq!(tunnel.sizes(), [100, 100, 51]);
+        assert_eq!(bridge.foreign.load(Ordering::Relaxed), 31);
+
+        // A device that was empty wakes the reader again.
+        arrives(&kernel, &packet(V4, 999));
+        until(|| tunnel.packets().last() == Some(&packet(V4, 999))).await;
+        let ((), lines) = log_of(|| tun.detach());
+        assert_eq!(lines[0].text, "dropped packets foreign=31 unwritten=0");
+    }
+
+    /// One thread for all tasks, as the one worker of the daemon.
+    #[tokio::test]
+    async fn after_each_full_batch_the_other_tasks_run_also_if_the_filter_drops_all() {
+        let (bridge, mut tun, _events) = data_path();
+        let ((device, kernel), tunnel) = (pair(), Batches::default());
+        for number in 0..500 {
+            arrives(&kernel, &packet(if number < 250 { V4 } else { FOREIGN }, number));
+        }
+        tun.attach(device, V4, V6, &tunnel).unwrap();
+        let mut last = 0;
+        while last < 500 {
+            task::yield_now().await;
+            let read = tunnel.packets().len() + usize::try_from(bridge.foreign.load(Ordering::Relaxed)).unwrap();
+            assert!(read - last <= BATCH, "{last} to {read}");
+            last = read;
+        }
+        assert_eq!(tunnel.sizes(), [100, 100, 50]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn without_a_sender_the_packets_go_away_and_the_next_tunnel_gets_only_new_ones() {
+        let (bridge, mut tun, _events) = data_path();
+        let ((device, kernel), [old, new]) = (pair(), [Batches::default(), Batches::default()]);
+        tun.attach(device, V4, V6, &old).unwrap();
+        arrives(&kernel, &packet(V4, 1));
+        until(|| old.packets().len() == 1).await;
+
+        tun.set_sender(None);
+        for number in 2..200 {
+            arrives(&kernel, &packet(V4, number));
+        }
+        // The worker still reads the device, so no packet waits for the new tunnel. The foreign one is the last one.
+        arrives(&kernel, &packet(FOREIGN, 0));
+        until(|| bridge.foreign.load(Ordering::Relaxed) == 1).await;
+        assert!(tun.alive());
+
+        tun.set_sender(Some(&new));
+        arrives(&kernel, &packet(V4, 200));
+        until(|| !new.packets().is_empty()).await;
+        assert_eq!((old.packets().len(), new.packets()), (1, vec![packet(V4, 200)]));
+        tun.detach();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn an_end_of_the_device_ends_the_reader_and_then_sends_one_event() {
+        let (bridge, mut tun, mut events) = data_path();
+        assert!(!tun.alive());
+        let ((device, kernel), tunnel) = (pair(), Batches::default());
+        tun.attach(device, V4, V6, &tunnel).unwrap();
+        assert!(tun.alive());
+        // The packets before the end still go into the tunnel.
+        arrives(&kernel, &packet(V4, 7));
+        kernel.send(&[]).unwrap();
+        assert!(matches!(events.recv().await, Some(Event::ReaderEnded)));
+        assert!(!tun.alive());
+        assert_eq!(tunnel.packets(), [packet(V4, 7)]);
+        // The writer still has the device until `Machine` replaces it.
+        let device = descriptor(&bridge);
+        assert_eq!(device.strong_count(), 1);
+        tun.detach();
+        assert_eq!(device.strong_count(), 0);
+
+        let (device, _kernel) = pair();
+        tun.attach(device, V4, V6, &tunnel).unwrap();
+        assert!(tun.alive() && events.try_recv().is_err());
+        tun.detach();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn after_a_detach_no_copy_of_the_descriptor_is_open_and_no_event_comes() {
+        let (bridge, mut tun, mut events) = data_path();
+        tun.detach();
+        for round in 0..200 {
+            let ((device, kernel), tunnel) = (pair(), Batches::default());
+            tun.attach(device, V4, V6, &tunnel).unwrap();
+            for number in 0..round {
+                arrives(&kernel, &packet(V4, number));
+            }
+            let writer = bridge.clone();
+            let writes = tokio::spawn(async move { writer.write((0..50).map(|number| packet(FOREIGN, number).into())) });
+            let device = descriptor(&bridge);
+            tun.detach();
+            assert_eq!(device.strong_count(), 0, "{round}");
+            assert!(!tun.alive() && lock(&bridge.sender).is_none());
+            writes.await.unwrap();
+        }
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_device_that_cannot_be_watched_gives_an_error_and_stays_nowhere() {
+        let (bridge, mut tun, _events) = data_path();
+        assert!(tun.attach(File::open("/dev/null").unwrap().into(), V4, V6, &Batches::default()).is_err());
+        assert!(!tun.alive() && lock(&bridge.device).is_none() && lock(&bridge.sender).is_none());
+    }
+
+    /// The real type of the daemon.
+    fn os() -> (Arc<Bridge>, Tun, mpsc::UnboundedReceiver<Event<QuicWgConnPacketSender>>) {
+        let (events, received): (Events, _) = mpsc::unbounded_channel();
+        let (bridge, tun) = Bridge::new(events);
+        (bridge, tun, received)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_batch_of_the_core_goes_to_the_device_in_order_and_an_error_drops_one_packet() {
+        let (bridge, mut tun, _events) = os();
+        let batch = || (0..3).map(|number| Bytes::from(packet(FOREIGN, number))).collect::<Vec<_>>();
+        // Without a device all packets go away.
+        let mut packets = batch();
+        bridge.packets_for_os(&mut packets);
+        assert!(packets.is_empty());
+
+        let (device, kernel) = pair();
+        tun.attach(device, V4, V6, &QuicWgConnPacketSender::new(None)).unwrap();
+        let mut packets = batch();
+        packets.insert(1, Bytes::from_static(&[0; 20]));
+        packets.insert(2, Bytes::from_static(&[0; 20]));
+        let capacity = packets.capacity();
+        let ((), lines) = log_of(|| bridge.packets_for_os(&mut packets));
+        // The list stays with the core, so there is no new allocation for each batch.
+        assert_eq!((packets.len(), packets.capacity()), (0, capacity));
+        bridge.packet_for_os(packet(FOREIGN, 3).into());
+        for number in 0..4 {
+            let mut received = [0; 100];
+            let count = kernel.recv(&mut received).unwrap();
+            assert_eq!(received[..count], [&[0, 0, 0, 2], packet(FOREIGN, number).as_slice()].concat());
+        }
+        assert_eq!(lines.iter().map(|line| line.step.as_deref()).collect::<Vec<_>>(), [Some("write to the utun")]);
+        let ((), lines) = log_of(|| tun.detach());
+        assert_eq!(lines[0].text, "dropped packets foreign=0 unwritten=2");
+    }
+
+    #[tokio::test]
+    async fn the_core_waits_for_the_answer_of_control_and_a_dropped_one_is_an_error() {
+        let (bridge, _tun, mut events) = os();
+        let config = OsNetworkConfig::dummy(DnsContentBlock::default(), false);
+        for answer in [Some(Ok(())), Some(Err(())), None] {
+            let waits = {
+                let (bridge, config) = (bridge.clone(), config.clone());
+                tokio::spawn(async move { bridge.set_os_network_config(config, QuicWgConnPacketSender::new(None)).await })
+            };
+            let Some(Event::Config(sent, _, reply)) = events.recv().await else { panic!("no config") };
+            assert_eq!(sent, config);
+            task::yield_now().await;
+            assert!(!waits.is_finished());
+            if let Some(answer) = answer {
+                reply.send(answer).unwrap();
+            } else {
+                drop(reply);
+            }
+            assert_eq!(waits.await.unwrap(), answer.unwrap_or(Err(())));
+        }
+        // The core can never open the lock, and it does not wait for a daemon that ends.
+        assert_eq!(bridge.unset_os_network_config().await, Ok(()));
+        assert!(events.try_recv().is_err());
+        drop(events);
+        assert_eq!(bridge.set_os_network_config(config, QuicWgConnPacketSender::new(None)).await, Err(()));
+    }
+}

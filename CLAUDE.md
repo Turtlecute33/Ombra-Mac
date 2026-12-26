@@ -1,0 +1,95 @@
+# Ombra Mac
+
+macOS client for the Obscura VPN service: a root daemon in Rust (`daemon/`, with the Ombra core as a library) and a SwiftUI app with
+one window and a status menu (`Sources/`). Obscura does not make it and does not support it.
+
+## Sources of truth
+
+- `docs/DESIGN.md` is the single source of truth. Read the section before you change its code. Code cites it as "DESIGN §x.y".
+  A change of a name or a type of §5.1 or §8.2 changes that text in the same step. If the code and the design do not agree, stop and
+  ask. Do not change a closed decision (§2).
+- `docs/research/ui-concept.md` has each screen and text ("UI n.m"). Its part 0 (the Ombra style of 2026-12-25, DESIGN E10 and
+  E11) has the layout and wins over its later parts. `docs/research/experience-spec.md` says what the app does
+  (`EX-n`). The design wins for the daemon, the IPC and security. The concept wins for screens and texts. The spec is not edited any
+  more: DESIGN §2.5 has its corrections.
+- Reviews are in `docs/review/`, research is in `docs/research/`. The IDs in the code (for example LK-5, MT-18) point there.
+- The Mac rules of the owner apply: `~/Documents/Github/Mega/MegaGlass/macos/CLAUDE.md`. This file has only the differences.
+
+## State
+
+The build round wrote the full scope: daemon, app, package and texts (DESIGN §16). Four code reviews found 48 defects
+(`docs/review/code-*.md`), and all are fixed. `scripts/test.zsh` passes its 23 checks. While the VPN of an installed Ombra is on, it
+does not run three Rust tests that need a network that is not ours, and its line says so. The core is the submodule `core/` at `18c931a`.
+Core patch C1 waits for the owner. The root probe is deleted (N11). The repo has no commit yet.
+
+**First install: 2026-12-25, by the owner.** An agent looked at this Mac the same day, with calls that only read: the daemon ran
+under launchd without an exit, the tunnel had the default routes for IPv4 and IPv6, our DNS service was the primary service, and
+there was no crash report. This is no result of `docs/LIVE-TESTS.md`: the owner does these tests, and their results are not recorded
+yet. Until a named test passes, no text says that its part works. A release needs all "Must" tests and the yes of the owner. Open
+for the owner: DESIGN §17.
+
+**The UI was made new on 2026-12-25** (E10, E11, UI part 0). The owner refused the first try of that day, so do not go back to
+a small window, a route in one line, or info buttons. `~/Documents/Github/Ombra-Mac-ui-before-2026-12-25` is a copy of the
+sources, tests and docs from before it, because the repo has no commit. Delete it when the owner accepted the new UI.
+The owner then asked for a Connection that fits in the window and for a Location list by country (E12, DESIGN §16.5): Connection
+has only two columns, the smallest window is 860 x 600, the stored frame has the name `main-920x700`, and Location has one row
+for each country with its cities below it. Do not go back to one row for each city or to a pin that shows only with the pointer.
+
+## Differences from the Mac rules
+
+- macOS 27 and arm64 only (F3). No code path for older systems or Intel.
+- SDK 27.3 from Command Line Tools. Do not pin SDK 26.5. `@State`, `@Entry`, `@Animatable`, `@Previewable` and `#Preview` need
+  Xcode: use `@ViewState` of `Sources/Ombra/UI/Theme.swift`. `@Observable` and Swift Testing work (§8.1).
+- A `.pkg`, not a DMG: the daemon must be a file that only root can change. The package is not signed, so Finder cannot open it.
+- No Keychain: the app has no secret to keep, and a key next to the file of the daemon protects nothing (F8).
+- No App Sandbox for the app: it would need an exception to find the Mach service, and the app has no network code (§8.7).
+- No sidebar: four tabs in the toolbar, and Help and About behind Settings and the main menu (E11, UI 0.2). The owner chose
+  the tabs on 2026-12-25.
+- Cards with own rows in place of a grouped `Form`, and the fill of Ombra Android for the window: the owner wants the look of
+  that app (E11).
+- Settings is a section of the main window, not a `Settings` scene. Command-comma opens it. The official app has it there.
+- The status item is AppKit (`NSStatusItem`, `NSMenu`), not `MenuBarExtra`: the official app has a real menu.
+- The daemon uses the Rust core of Ombra: the git submodule `core/`, of which the build reads `core/rust/`. Never change a file in it.
+  A fix goes into the Ombra repo.
+- No new crate and no Swift package without a reason in DESIGN §12.
+
+## Rules of the code
+
+- **Never `.textSelection` on a secret.** The account number can be copied only by its button (§8.9).
+- **The Ombra style, and no new toolbar item** (UI 0.1, 0.2). A page is a column of cards from `UI/Cards.swift`, as in Ombra
+  Android. A part with more than one control is one row in an overview, and its controls and their texts are on a page behind
+  it. The toolbar has the four tabs and the main action, and `test.zsh` checks it: one more item moves the tabs or takes them out
+  of the toolbar. The status menu has no live numbers (E11).
+- The account number leaves the daemon only in the reply to `accountNumber`. It is never in a state, a push or a log line (§5.10).
+- Each text and each tooltip is in `OmbraKit` (§8.1, N19). A view has no text of its own and no condition on `phase`: it shows what the kit gives (§8.4).
+- Each fix, web page and dialog goes through `Navigator` (§8.2).
+- All root calls are in `daemon/src/sys/`. `engine.rs`, `account.rs` and `bridge.rs` use only its packet helpers of `utun` (§5.1).
+- No text says "better protection" or "faster" before the named test of §1.1 passes.
+- Comments, docs and texts are in ASD-STE100. Test names are sentences. No open-work markers (`test.zsh` checks it).
+
+## Safety
+
+- **Agents never use `sudo`.** Agents never run `installer`, `scripts/install.zsh`, `scripts/release.zsh`,
+  `scripts/make-signing-identity.zsh`, or a `launchctl`, `pfctl`, `route`, `ifconfig`, `scutil` or `networksetup` command that changes
+  this Mac. `pfctl -n` and calls that only read are permitted.
+- No zsh script runs as root: zsh first reads a file of the user (§13.3). Package scripts are `#!/bin/sh` with absolute paths. A zsh
+  script calls `/usr/bin/sudo` only for one program with its full path.
+- The signature is not a control. The control is the code hash of the app in the daemon (§13.5). Agents build with `SIGNED=0`.
+- No login, no call of the Obscura API and no real relay in a test. No account number, address, network name or home path in the repo.
+- What needs root, a relay, sleep or a real network is not tested by agents (§14.5). Name these parts in each report.
+- Ask the owner before a push, a tag, a release or a change of the Homebrew tap.
+
+## Commands
+
+| Command | Work |
+|---|---|
+| `scripts/test.zsh` | All 23 checks without root, about 1 minute after a first build. Run it before you report a task as done |
+| `SIGNED=0 scripts/build.zsh` | App, daemon and `build/Ombra-<version>.pkg`. It prints the SHA-256 that the owner needs for `scripts/install.zsh` |
+| `scripts/build.zsh --app` | `build/app.noindex/Ombra.app` |
+| `scripts/licences.zsh` | Makes `Resources/Licences/` again, for example after a new crate |
+| `swift run ombra-shots docs/screenshots` | New pictures of the pages, and `docs/banner.png`. A user must be logged in at the screen. About 3 minutes |
+| `cd daemon && cargo test --offline --locked` | Only the Rust tests |
+| `swift test` | Only the Swift tests |
+
+No script downloads a toolchain or a crate. If one is missing, a person runs `cargo fetch --locked` in `daemon/`. A new clone needs
+`git submodule update --init`.

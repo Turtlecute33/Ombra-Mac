@@ -1,0 +1,13 @@
+.build/
+.swiftpm/
+build/
+target/
+*.xcodeproj
+.DS_Store
+# Packages go to the release page, not into git.
+*.pkg
+# The signing identity (DESIGN D11). Its place is ~/.config/ombra-mac/, so these lines are only for a copy by mistake.
+*.keychain-db
+*.p12
+*.pem
+signing.env

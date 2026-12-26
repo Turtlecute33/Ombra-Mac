@@ -1,0 +1,55 @@
+(version 1)
+(deny default)
+; Version 1 leaves these operations open: NVRAM, other processes, the serial number of this Mac, links and more.
+(deny nvram* process-info* iokit-get-properties file-link file-clone file-graft file-ungraft file-map-executable
+  dynamic-code-generation fs-quota* fs-snapshot-mount system-memorystatus-control)
+(allow process-info* (target self))
+; The code hash of the app, for the pin.
+(allow process-info-codesignature)
+; Files: only our folder, and in it only normal files. The daemon made both folders and set the attributes before the sandbox. The next start opens files before the sandbox too.
+(allow file-read* file-write* (subpath (param "STATE")))
+(deny file-write-create (require-not (vnode-type REGULAR-FILE)))
+(deny file-write-create file-write-unlink (literal (param "STATE")) (literal (string-append (param "STATE") "/core")))
+(deny file-write-mode file-write-owner file-write-acl file-write-flags file-write-xattr (subpath (param "STATE")))
+; These two set the owner, the group and the access list of a new file, and the rule above does not see it.
+(deny syscall-unix (syscall-number SYS_open_extended SYS_umask_extended))
+; Metadata: the console owner and the path of our folder.
+(allow file-read-metadata)
+; Kernel values: pf state, boot session, CPU features for the ciphers, interface index. Not the arguments and the environment of other processes.
+(allow sysctl-read)
+(deny sysctl-read (sysctl-name-prefix "kern.proc"))
+(allow system-info (info-type "net.link.addr"))
+; The utun control socket and the routing socket. No other control socket, except the address lookup of libsystem.
+(allow system-socket
+  (require-all (socket-domain AF_SYSTEM) (socket-protocol 2))
+  (socket-domain AF_ROUTE))
+(allow network-outbound
+  (control-name "com.apple.net.utun_control")
+  (control-name "com.apple.netsrc"))
+; Relay and API sockets. pf decides which of them leave the Mac.
+(allow network-outbound (remote ip))
+(allow network-inbound (local udp))
+; Name lookup of the API host. Without it, only the cached address works.
+(allow network-outbound (literal "/private/var/run/mDNSResponder"))
+; Network service data and our DNS service.
+(allow mach-lookup (global-name "com.apple.SystemConfiguration.configd"))
+; Sleep and wake messages.
+(allow iokit-open (iokit-user-client-class "RootDomainUserClient"))
+; Our Mach service. A test gives its own name.
+(allow mach-register (global-name (param "SERVICE")))
+; The one child program. It inherits this profile: outside it, "pfctl -vnf" could print files of the user.
+; Each child stays in the process group of the daemon, because launchd ends only this group. With its flags, posix_spawn makes a new group without the other two calls. So the daemon uses fork and execve.
+(allow process-fork)
+(deny syscall-unix (syscall-number SYS_setsid SYS_setpgid SYS_posix_spawn))
+(allow process-exec (literal "/sbin/pfctl"))
+(allow signal (target children))
+(allow file-read* (literal "/"))
+(allow file-read* file-write-data file-ioctl (literal "/dev/pf"))
+(allow file-read* (literal "/private/etc/pf.conf") (literal "/private/etc/pf.os") (subpath "/private/etc/pf.anchors") (literal "/private/etc/protocols"))
+; pfctl and the name lookup also ask for these and work without them. No line in the system log, so that a real denial is visible.
+(deny file-read-data (with no-report)
+  (literal "/sbin") (literal "/sbin/pfctl") (literal "/dev/dtracehelper") (subpath "/System/Volumes/Preboot/Cryptexes")
+  (literal "/Library/Preferences/com.apple.networkd.plist") (literal "/private/etc/passwd"))
+(deny network-outbound (with no-report) (literal "/private/var/run/syslog"))
+(deny mach-lookup (with no-report)
+  (global-name "com.apple.system.opendirectoryd.libinfo" "com.apple.system.notification_center" "com.apple.logd"))

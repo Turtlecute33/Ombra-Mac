@@ -1,0 +1,4 @@
+# Without this the target is macOS 11, and clang treats the pin call of xpc_shim.c as a symbol that can be absent
+# (DESIGN §13.4, CI-17).
+[env]
+MACOSX_DEPLOYMENT_TARGET = "27.0"

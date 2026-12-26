@@ -1,0 +1,3 @@
+# Wide lines: a rule, a signature or a table row stays on one line. The width does not make a file smaller (DESIGN §5.1).
+max_width = 140
+use_small_heuristics = "Max"

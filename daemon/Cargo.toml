@@ -1,0 +1,48 @@
+[package]
+name = "ombrad"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Root daemon of Ombra Mac"
+publish = false
+
+# Only a binary. In a library, each `pub` item counts as used, and the compiler does not find dead code (DESIGN §5.1).
+
+# The exact versions of the lock file of the core, because that file has the security updates (DESIGN §13.4, UD-10). Each crate is
+# already in the tree of the core: DESIGN §12 has the reasons.
+[dependencies]
+# The core, from the submodule. Never change a file in it (DESIGN E8).
+obscuravpn-client = { path = "../core/rust/obscura-core" }
+# The types of the API in the interface of the core. The same revision as in the Cargo.toml of the core: with another one, Cargo
+# builds two copies, and their types are different.
+obscuravpn-api = { git = "https://github.com/Sovereign-Engineering/obscuravpn-api.git", rev = "e94483e7331b521d4d29ee7411a83e4adeffcc9d" }
+bytes = "=1.12.1"
+libc = "=0.2.191"
+# Installs the process provider, which the API client needs (UD-11).
+rustls = "=0.23.46"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.157"
+# The core asks for `full`. These are the parts that the daemon itself uses.
+tokio = { version = "=1.54.1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing = "=0.1.41"
+
+[dev-dependencies]
+# The paused clock of the tests (DESIGN §14.2). `full` does not have it (BP-14).
+tokio = { version = "=1.54.1", features = ["test-util"] }
+
+[build-dependencies]
+# Compiles csrc/xpc_shim.c (DESIGN §7.2).
+cc = "=1.2.56"
+
+# Cargo reads the patches and the profile only from the root crate, so the two parts below repeat those of the core (CB-29).
+# Without the patch the core does not compile.
+[patch.crates-io]
+quinn-proto = { path = "../core/rust/quinn-proto" }
+
+# The same as the core (DESIGN §13.4, PF-10).
+[profile.release]
+# One optimizer run over all crates: small and fast.
+lto = true
+codegen-units = 1
+# Each end is a crash, and each start repairs (DESIGN §5.12). The dev profile keeps unwinding: the tests need it.
+panic = "abort"

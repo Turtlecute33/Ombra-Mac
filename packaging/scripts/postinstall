@@ -1,0 +1,115 @@
+#!/bin/sh
+# Installer runs this file as root after it wrote the app (DESIGN §6.1 step 4). It installs and starts the daemon.
+# An error stops it with the ways out. It never opens the lock: only the user does this (F5).
+set -u
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+umask 077
+
+app='Ombra'
+# The service, and the name of the daemon in helper_dir.
+label='app.ombra.mac.daemon'
+plist_dir='/Library/LaunchDaemons'
+helper_dir='/Library/PrivilegedHelperTools'
+state_dir='/Library/Application Support/Ombra'
+
+# Only for packaging/test/run.sh: a prefix for each file and each program below. A run as root ignores it, so nobody can
+# redirect an install. The user ID comes from the real program, and an empty answer is not above 0.
+root=
+if [ "${OMBRA_PKG_TEST:-}" = 1 ] && [ "$(/usr/bin/id -u)" -gt 0 ]; then
+  root=${OMBRA_PKG_ROOT:-}
+fi
+
+# The ways out have the same words as in DESIGN §5.13. No script opens the lock by itself. Not a here-document: the shell
+# writes its text to a file, and this fails on a full disk.
+fail() {
+  echo "The installation of $app stopped: $1
+If this Mac has no internet, use one of these ways:
+1. Disconnect in the menu of $app.
+2. In Terminal: sudo $helper_dir/$label --cleanup
+   If this file is gone: sudo pfctl -a com.apple/000.ombra -F all
+3. Turn off $app in System Settings > General > Login Items, then restart this Mac." >&2
+  exit 1
+}
+
+# Writes stdin to a new file and renames it, so that no half-written file is in use. $1 is the mode, $2 the path.
+write() {
+  "$root/bin/rm" -f "$root$2.new" &&
+    "$root/bin/cat" >"$root$2.new" &&
+    "$root/usr/sbin/chown" root:wheel "$root$2.new" &&
+    "$root/bin/chmod" "$1" "$root$2.new" &&
+    "$root/bin/mv" -fh "$root$2.new" "$root$2" && return
+  "$root/bin/rm" -f "$root$2.new"
+  fail "$2 cannot be written."
+}
+
+# preinstall wrote the new daemon, and only root can change this folder. The rename comes first and needs no space: an old
+# daemon refuses the new app, and after a restart nobody could disconnect it (code-pre-sandbox PS-10).
+daemon="$root$helper_dir/$label"
+if [ ! -f "$daemon.new" ] || [ -L "$daemon.new" ]; then
+  fail "the new daemon is not in $helper_dir."
+fi
+"$root/bin/mv" -fh "$daemon.new" "$daemon" || {
+  "$root/bin/rm" -f "$daemon.new"
+  fail "$helper_dir/$label cannot be replaced."
+}
+
+# The daemon does not use a state folder that is a link, not a folder, or not of root. Move it away (DESIGN §5.2.1).
+state="$root$state_dir"
+if [ -e "$state" ] || [ -L "$state" ]; then
+  if [ "$("$root/usr/bin/stat" -f '%HT:%u' "$state")" != Directory:0 ]; then
+    { "$root/bin/rm" -rf "$state.damaged" && "$root/bin/mv" "$state" "$state.damaged"; } ||
+      fail "$state_dir is damaged and cannot be moved."
+  fi
+fi
+
+# Without a state folder the daemon has no wish and opens the lock. So if there are still rules, make the wish again, for this
+# boot only: after a restart the Mac is open, also if the install fails later (DESIGN §5.9). The settings are lost too, so the
+# closed values count: absent settings are the default mode, which opens the local network and other tunnels
+# (code-pre-sandbox PS-1). The folder gets its name last: a folder without the wish would open the lock at the next install.
+if [ ! -d "$state" ]; then
+  rules=$("$root/sbin/pfctl" -a com.apple/000.ombra -s rules 2>/dev/null) || fail "pfctl does not work."
+  if [ -n "$rules" ]; then
+    { "$root/bin/rm" -rf "$state.new" &&
+      "$root/bin/mkdir" -m 0700 "$state.new" &&
+      "$root/usr/sbin/sysctl" -n kern.bootsessionuuid >"$state.new/wanted" &&
+      echo '{"strict":true,"lan":false}' >"$state.new/settings.json" &&
+      "$root/usr/sbin/chown" -R root:wheel "$state.new" &&
+      "$root/bin/mv" "$state.new" "$state"; } ||
+      fail "$state_dir cannot be made."
+  # No text is no proof: after a read that failed, pfctl only writes a line to stderr and ends with 0. So look again, now at
+  # both outputs. Only these three lines are normal, as in pf.rs.
+  elif [ "$("$root/sbin/pfctl" -a com.apple/000.ombra -s rules 2>&1 | "$root/usr/bin/grep" -cvxE \
+    'No ALTQ support in kernel|ALTQ related functions disabled|pfctl: DIOCGETRULES: Invalid argument')" != 0 ]; then
+    fail "pfctl cannot read the rules."
+  fi
+fi
+
+# A new version begins with a count of 0. An error is only a warning: a count of 3 still permits "Try again" (§5.2.1).
+"$root/bin/rm" -f "$state/starts"
+
+# If the shell cannot make the input, it does not run write. So the call needs its own fail.
+plist="$plist_dir/$label.plist"
+write 0644 "$plist" <<EOF || fail "$plist cannot be written."
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$label</string>
+  <key>Program</key><string>$helper_dir/$label</string>
+  <key>MachServices</key><dict><key>$label</key><true/></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>Umask</key><string>077</string>
+  <key>HardResourceLimits</key><dict><key>Core</key><integer>0</integer></dict>
+</dict></plist>
+EOF
+
+# A disabled state survives a removal, and then bootstrap fails (PL-15). If enable fails, bootstrap shows it.
+"$root/bin/launchctl" enable "system/$label"
+if ! "$root/bin/launchctl" bootstrap system "$root$plist"; then
+  "$root/bin/sleep" 2
+  "$root/bin/launchctl" bootstrap system "$root$plist" || fail "macOS did not start the service."
+fi
+"$root/bin/launchctl" print "system/$label" >/dev/null || fail "the service is not there after the start."
+exit 0

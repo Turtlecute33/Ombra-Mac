@@ -1,0 +1,4 @@
+# The pinned compiler (DESIGN §13.4, CB-24).
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
