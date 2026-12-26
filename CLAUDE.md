@@ -29,6 +29,9 @@ there was no crash report. This is no result of `docs/LIVE-TESTS.md`: the owner 
 yet. Until a named test passes, no text says that its part works. A release needs all "Must" tests and the yes of the owner. Open
 for the owner: DESIGN §17.
 
+**First release: 0.1.0 (build 8), 2026-12-26.** The owner ordered it before the "Must" tests. The release notes and the README say that
+these tests have no results. The next release needs them.
+
 **The UI was made new on 2026-12-25** (E10, E11, UI part 0). The owner refused the first try of that day, so do not go back to
 a small window, a route in one line, or info buttons.
 The owner then asked for a Connection that fits in the window and for a Location list by country (E12, DESIGN §16.5): Connection

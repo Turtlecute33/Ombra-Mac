@@ -89,7 +89,7 @@ Rule: no text of the project says "better protection" or "faster" before the nam
 | F14 | Research, then this file, then reviews | Done |
 | F15 | The root probe comes before the rest of the code | **Replaced** by E9 |
 
-Older owner questions: D1 (local network blocked) is replaced by E4. D2 is done (E8). D3 is E7. D5 is §6.12. D7 (lock at each boot) is replaced by EX-170. D8 (lock during an upgrade) is closed: §6.9. D9 (more features) is E3. D4 is answered: C1 is done, not for Android (E8, F12). D6, D10 and D11: §17.
+Older owner questions: D1 (local network blocked) is replaced by E4. D2 is done (E8). D3 is E7. D5 is §6.12. D7 (lock at each boot) is replaced by EX-170. D8 (lock during an upgrade) is closed: §6.9. D9 (more features) is E3. D4 is answered: C1 is done, not for Android (E8, F12). D10 is done: the repo is public, and 0.1.0 (build 8) is the first release, on 2026-12-26. D11 is done: the identity was made on the same day. D6: §17.
 
 ### 2.2 Where the research does not agree, and the decision
 | Question | Decision | Reason |
@@ -1953,8 +1953,6 @@ The owner installed the package of 16.4 and asked for two changes (E12). The kit
 | ID | Question | Default until an answer |
 |---|---|---|
 | First install | It needs the administrator password and the owner's account. It is the first root test: `docs/LIVE-TESTS.md`, about 20 minutes | The package waits in `build/` |
-| D10 | A public GitHub repo for Ombra Mac, the first push and the cask. The code, the cask and the README already have the address `Turtlecute33/Ombra-Mac` | Nothing is pushed. The links to it in the app do not work. The cask needs a public repo |
-| D11 | The self-signed identity: the owner runs `scripts/make-signing-identity.zsh` one time and keeps a backup | Ad-hoc signature. The login item and Touch ID can ask again after an update |
 | D6 | After T4: restart Wi-Fi for some seconds at a connect to end old connections? | No. The lock popover tells it |
 
 ## 18. Open risks
