@@ -40,8 +40,8 @@ for the owner: DESIGN §17.
 these tests have no results.
 
 **Second release: 0.1.1 (build 10), 2026-12-27.** The owner ordered it after the reviews of DESIGN §16.7, again before the "Must"
-tests, and its notes say so too. Only the owner runs `scripts/release.zsh`: it signs with the identity of the owner. The next release
-needs the "Must" tests.
+tests, and its notes say so too. The owner ordered an agent to run `scripts/release.zsh` for it. The script signs with the identity
+of the owner, so macOS asks the owner for the keychain at that moment. The next release needs the "Must" tests.
 
 **The UI was made new on 2026-12-25** (E10, E11, UI part 0). The owner refused the first try of that day, so do not go back to
 a small window, a route in one line, or info buttons.
