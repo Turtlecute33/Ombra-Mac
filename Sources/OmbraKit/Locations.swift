@@ -30,10 +30,14 @@ public extension AppModel {
     var lastChosen: Place? { state?.lastChosen.flatMap { exits.contains(where: $0.contains) ? $0 : nil } }
 
     /// The server in use and its city. After the choice of one server, its city is a new choice (XP-8).
-    func isCurrent(_ place: Place) -> Bool {
-        guard let exit = tunnel?.exit else { return false }
-        if case .one = target { return place == .one(exit.id) }
-        return place.names(exit)
+    func isCurrent(_ place: Place) -> Bool { currentTest(place) }
+
+    /// `isCurrent` for the rows of a list. It reads the tunnel and the target one time: each read makes all the words of the
+    /// state again, and a list has a row for each place.
+    var currentTest: (Place) -> Bool {
+        guard let exit = tunnel?.exit else { return { _ in false } }
+        if case .one = target { return { $0 == .one(exit.id) } }
+        return { $0.names(exit) }
     }
 
     /// The name of the action of the connect control and of the round button of the toolbar (UI 0.3). While the VPN is off they

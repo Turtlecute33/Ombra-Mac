@@ -33,7 +33,7 @@ struct ConnectControl: View {
         Button(action: action) {
             ZStack {
                 Circle().fill(halo(look).opacity(0.12)).frame(width: Self.diameter * 1.16, height: Self.diameter * 1.16)
-                Circle().fill(fill(look))
+                Circle().fill(fill(look)).contrastEdge(.circle)
                 if look == .working { WhileShown { Turn(color: .ombraTint, isStill: isStill) } }
                 Image(systemName: symbol(look))
                     .font(.system(size: Self.diameter * 0.3, weight: .medium))
@@ -116,8 +116,9 @@ private struct Turn: View {
             .trim(from: 0, to: 0.28)
             .stroke(color, style: StrokeStyle(lineWidth: 4, lineCap: .round))
             .padding(2)
-            .rotationEffect(.degrees(isTurning ? 360 : -90))
-            .animation(isTurning ? .linear(duration: 1.6).repeatForever(autoreverses: false) : nil, value: isTurning)
+            // One full turn, so that the end of a turn is the start of the next one.
+            .rotationEffect(.degrees(isTurning ? 270 : -90))
+            .animation(isTurning ? .linear(duration: 1.28).repeatForever(autoreverses: false) : nil, value: isTurning)
             .task {
                 guard !isStill else { return }
                 isTurning = true

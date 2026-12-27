@@ -9,7 +9,7 @@ use crate::{
 use std::{
     ffi::{CStr, c_int, c_void},
     fs::{DirBuilder, File, OpenOptions, Permissions},
-    io::{ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -68,6 +68,40 @@ impl Wish {
     /// What `wanted` must hold while the wish is on.
     pub fn on(kill_switch: bool) -> Self {
         if kill_switch { Self::Always } else { Self::ThisBoot }
+    }
+}
+
+/// How a write goes to the disk before the call returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flush {
+    /// `F_FULLFSYNC`: the drive also empties its cache, so a power failure after the call loses nothing. It takes some milliseconds.
+    Full,
+    /// `F_BARRIERFSYNC`: the drive only keeps the order, so the content is there before the name. A power failure can lose the last
+    /// writes. A crash of the daemon loses nothing in both kinds.
+    Order,
+}
+
+impl Flush {
+    /// For a change of `wanted` from `old` to `new`, each one a line or no file. The main thread waits for this write before the lock of a
+    /// connect and before the unlock of a disconnect.
+    ///
+    /// A line for one boot says the same as no file after a power failure, because that ends the boot. So only a change to or from a line
+    /// that is on after a restart must be safe: `always`, a damaged line, and a line that nobody can read.
+    fn of_wish(old: &Result<Option<String>, Error>, new: Option<&str>) -> Self {
+        let ends_with_the_boot = |line: Option<&str>| line.is_none_or(is_session);
+        let old_ends = old.as_ref().is_ok_and(|old| ends_with_the_boot(old.as_deref()));
+        if old_ends && ends_with_the_boot(new) { Self::Order } else { Self::Full }
+    }
+
+    fn run(self, file: &File) -> io::Result<()> {
+        #[cfg(test)]
+        tests::FLUSHES.with_borrow_mut(|flushes| flushes.push(self));
+        // SAFETY: the descriptor is open, and the call has no pointer. A disk that does not know the command gets the full flush.
+        if self == Self::Order && unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } != -1 {
+            return Ok(());
+        }
+        // On macOS this is `F_FULLFSYNC`.
+        file.sync_all()
     }
 }
 
@@ -139,25 +173,26 @@ impl Files {
         }
         let this_boot = self.boot.as_ref().map_or(true, |boot| line.eq_ignore_ascii_case(boot));
         if !this_boot {
-            // An error changes nothing: at the next start it is still another boot.
-            let _ = self.remove(WANTED).inspect_err(|error| warn(*error));
+            // An error or a power failure changes nothing: at the next start it is still another boot.
+            let _ = self.remove(WANTED, Flush::Order).inspect_err(|error| warn(*error));
         }
         this_boot
     }
 
     /// Stores the wish. To delete an absent file is a success. If nobody knows this boot, `ThisBoot` is stored as `Always`: the
-    /// closed side (SE-15).
+    /// closed side (SE-15). Only the kill switch needs the full flush (`Flush::of_wish`).
     pub fn set_wish(&self, wish: Wish) -> Result<(), Error> {
         let line = match (wish, &self.boot) {
-            (Wish::Off, _) => return self.remove(WANTED),
-            (Wish::ThisBoot, Ok(boot)) => boot,
+            (Wish::Off, _) => None,
+            (Wish::ThisBoot, Ok(boot)) => Some(boot.as_str()),
             (Wish::ThisBoot, Err(error)) => {
                 warn(*error);
-                ALWAYS
+                Some(ALWAYS)
             }
-            (Wish::Always, _) => ALWAYS,
+            (Wish::Always, _) => Some(ALWAYS),
         };
-        self.write(WANTED, format!("{line}\n").as_bytes())
+        let flush = Flush::of_wish(&self.wanted(), line);
+        line.map_or_else(|| self.remove(WANTED, flush), |line| self.write(WANTED, format!("{line}\n").as_bytes(), flush))
     }
 
     /// Takes the record lock on `ombrad.lock` until the process ends (`fcntl(F_SETLK)`). `Some`: the process with this ID
@@ -227,7 +262,7 @@ impl Files {
         if changes && settings.kill_switch {
             self.set_wish(Wish::Always)?;
         }
-        self.write(SETTINGS, to_json(settings).as_bytes())?;
+        self.write(SETTINGS, to_json(settings).as_bytes(), Flush::Full)?;
         if changes && !settings.kill_switch { self.set_wish(Wish::ThisBoot) } else { Ok(()) }
     }
 
@@ -249,7 +284,10 @@ impl Files {
 
     /// Stores the user at a login. `None`: a log out, or a delete of the account.
     pub fn set_login_user(&self, user: Option<libc::uid_t>) -> Result<(), Error> {
-        user.map_or_else(|| self.remove(LOGIN_USER), |user| self.write(LOGIN_USER, format!("{user}\n").as_bytes()))
+        user.map_or_else(
+            || self.remove(LOGIN_USER, Flush::Full),
+            |user| self.write(LOGIN_USER, format!("{user}\n").as_bytes(), Flush::Full),
+        )
     }
 
     /// Adds 1 to `starts` and gives the count of this boot. 3 or more is recovery mode (DESIGN §5.2.1).
@@ -268,7 +306,7 @@ impl Files {
             .and_then(|(_, count)| count.parse::<u32>().ok())
             .unwrap_or(0);
         let count = old.saturating_add(1);
-        self.write(STARTS, format!("{boot} {count}\n").as_bytes())?;
+        self.write(STARTS, format!("{boot} {count}\n").as_bytes(), Flush::Full)?;
         Ok(count)
     }
 
@@ -285,7 +323,7 @@ impl Files {
             return Err(Error::new("a second mark of an open start", 0));
         }
         let boot = self.boot.as_deref().map_err(|error| *error)?;
-        self.write(OPEN_START, format!("{boot}\n").as_bytes())
+        self.write(OPEN_START, format!("{boot}\n").as_bytes(), Flush::Full)
     }
 
     /// The mark of this boot is there. A file that is damaged, wrong or from another boot is no mark: the lock then comes first, as
@@ -308,7 +346,7 @@ impl Files {
     /// Deletes `detailed.log`: at the end of the setting, at a log out, at a delete of the account, and at a start without the
     /// setting, because the process can stop before the delete. First call `Log::set_detailed(None)`: else its open file lives on.
     pub fn delete_detailed(&self) -> Result<(), Error> {
-        self.remove(DETAILED)
+        self.remove(DETAILED, Flush::Full)
     }
 
     /// The text of `ombrad.log` for the command `log`. `detailed` adds the text of `detailed.log`, if there is one. A file that
@@ -402,13 +440,13 @@ impl Files {
     }
 
     /// The atomic write of DESIGN §5.9. After an `Err` the old file is there, or the new one is there but not yet safe on the disk.
-    fn write(&self, name: &CStr, content: &[u8]) -> Result<(), Error> {
-        // A crash can leave a new file, and O_EXCL would refuse it at each later write. No test shows that O_EXCL and the two
-        // `fsync` are here (DESIGN §5.9): only a race and a power failure do.
+    fn write(&self, name: &CStr, content: &[u8], flush: Flush) -> Result<(), Error> {
+        // A crash can leave a new file, and O_EXCL would refuse it at each later write. No test shows that O_EXCL is here (DESIGN
+        // §5.9): only a race does.
         self.delete(NEW)?;
         let mut file = self.open_file(NEW, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
         let written =
-            file.write_all(content).and_then(|()| file.sync_all()).map_err(|error| Error::io("write in the state folder", &error));
+            file.write_all(content).and_then(|()| flush.run(&file)).map_err(|error| Error::io("write in the state folder", &error));
         let renamed = written.and_then(|()| {
             let folder = self.folder.as_raw_fd();
             // SAFETY: the folder is open, and both names end with a NUL.
@@ -418,7 +456,7 @@ impl Files {
         if renamed.is_err() {
             let _ = self.delete(NEW);
         }
-        renamed.and_then(|()| self.sync())
+        renamed.and_then(|()| self.sync(flush))
     }
 
     fn delete(&self, name: &CStr) -> Result<(), Error> {
@@ -430,18 +468,18 @@ impl Files {
         if error.code == libc::ENOENT { Ok(()) } else { Err(error) }
     }
 
-    /// The same, and safe on the disk.
-    fn remove(&self, name: &CStr) -> Result<(), Error> {
-        self.delete(name).and_then(|()| self.sync())
+    /// The same, and it goes to the disk.
+    fn remove(&self, name: &CStr, flush: Flush) -> Result<(), Error> {
+        self.delete(name).and_then(|()| self.sync(flush))
     }
 
-    /// Makes a rename or a delete safe on the disk.
-    fn sync(&self) -> Result<(), Error> {
+    /// The flush of a rename or a delete.
+    fn sync(&self, flush: Flush) -> Result<(), Error> {
         #[cfg(test)]
         if tests::SYNC_FAILS.get() {
             return Err(Error::new("fsync of the state folder", libc::EIO));
         }
-        self.folder.sync_all().map_err(|error| Error::io("fsync of the state folder", &error))
+        flush.run(&self.folder).map_err(|error| Error::io("fsync of the state folder", &error))
     }
 }
 
@@ -529,7 +567,7 @@ pub mod tests {
         sys::fake::log_of,
     };
     use std::{
-        cell::Cell,
+        cell::{Cell, RefCell},
         env,
         ffi::CString,
         fs,
@@ -544,6 +582,8 @@ pub mod tests {
     thread_local! {
         /// Each `fsync` of the folder fails in this thread: the new file is there, and the caller gets an error.
         pub static SYNC_FAILS: Cell<bool> = const { Cell::new(false) };
+        /// Each flush of this thread, of a file and of the folder.
+        pub(super) static FLUSHES: RefCell<Vec<Flush>> = const { RefCell::new(Vec::new()) };
     }
 
     /// A temporary folder that goes away at the end. The state folder is `state` in it. Links go to files next to it. The name has
@@ -982,6 +1022,97 @@ pub mod tests {
         assert_eq!([files.count_start(), files.count_start(), files.count_start()], [Ok(1), Ok(2), Ok(3)]);
         files.set_wish(Wish::Off).unwrap();
         assert!(!files.wish());
+    }
+
+    /// The kinds of flush that `body` uses, in their order.
+    fn flushes<T>(body: impl FnOnce() -> T) -> Vec<Flush> {
+        FLUSHES.take();
+        body();
+        FLUSHES.take()
+    }
+
+    /// A power failure ends the boot, and with it each wish that is only for this boot. So only the way to `always` and the way from it
+    /// must wait for the drive. A damaged line is on after a restart too.
+    #[test]
+    fn only_a_wish_that_is_on_after_a_restart_or_replaces_one_waits_for_the_drive() {
+        let session = boot_session().unwrap();
+        let other = "11111111-2222-4333-8444-55555555ABCD";
+        for (old, waits) in [
+            (Ok(None), false),
+            (Ok(Some(session.as_str())), false),
+            (Ok(Some(other)), false),
+            (Ok(Some("always")), true),
+            (Ok(Some("")), true),
+            (Ok(Some("never")), true),
+            (Ok(Some(&session[..35])), true),
+            (Err(Error::new("open in the state folder", libc::EACCES)), true),
+        ] {
+            let old = old.map(|line| line.map(str::to_owned));
+            for (new, always) in [(None, false), (Some(session.as_str()), false), (Some("always"), true)] {
+                let flush = if waits || always { Flush::Full } else { Flush::Order };
+                assert_eq!(Flush::of_wish(&old, new), flush, "{old:?} {new:?}");
+            }
+        }
+    }
+
+    /// The same on the disk: one flush for the content, and one for the name. The content does not depend on the kind.
+    #[test]
+    fn a_connect_and_a_disconnect_do_not_wait_for_the_drive_and_the_kill_switch_does() {
+        use Flush::{Full, Order};
+        let temp = Temp::new();
+        let files = temp.open().unwrap();
+        let this_boot = format!("{}\n", boot_session().unwrap());
+        for (wish, line, expected) in [
+            (Wish::ThisBoot, Some(this_boot.as_str()), &[Order, Order][..]),
+            (Wish::ThisBoot, Some(&this_boot), &[Order, Order]),
+            (Wish::Off, None, &[Order]),
+            (Wish::Off, None, &[Order]),
+            (Wish::Always, Some("always\n"), &[Full, Full]),
+            (Wish::Always, Some("always\n"), &[Full, Full]),
+            (Wish::Off, None, &[Full]),
+            (Wish::ThisBoot, Some(&this_boot), &[Order, Order]),
+            (Wish::Always, Some("always\n"), &[Full, Full]),
+            (Wish::ThisBoot, Some(&this_boot), &[Full, Full]),
+        ] {
+            assert_eq!(flushes(|| files.set_wish(wish).unwrap()), expected, "{wish:?}");
+            assert_eq!(fs::read_to_string(temp.file("wanted")).ok().as_deref(), line);
+            assert_eq!((files.wish(), temp.names().len()), (line.is_some(), line.iter().len()));
+        }
+
+        // Both ways of the switch, with the settings. Then each other file.
+        for kill_switch in [true, false] {
+            let settings = Settings { kill_switch, ..Settings::default() };
+            assert_eq!(flushes(|| files.save_settings(&settings).unwrap()), [Full; 4]);
+            assert_eq!(files.wanted().unwrap().unwrap() == "always", kill_switch);
+        }
+        assert_eq!(flushes(|| files.save_settings(&Settings::default()).unwrap()), [Full; 2]);
+        assert_eq!(flushes(|| files.set_login_user(Some(501)).unwrap()), [Full; 2]);
+        assert_eq!(flushes(|| files.set_login_user(None).unwrap()), [Full]);
+        assert_eq!(flushes(|| files.count_start().unwrap()), [Full; 2]);
+        assert_eq!(flushes(|| files.mark_open_start().unwrap()), [Full; 2]);
+        assert_eq!(flushes(|| files.delete_detailed().unwrap()), [Full]);
+
+        // A boot without an ID stores `always`, and a wish of another boot goes away at the start.
+        let unknown = Files { boot: Err(Error::new("sysctl", libc::ENOENT)), ..temp.open().unwrap() };
+        assert_eq!(flushes(|| unknown.set_wish(Wish::ThisBoot).unwrap()), [Full; 2]);
+        files.set_wish(Wish::ThisBoot).unwrap();
+        assert_eq!(flushes(|| after_restart(&temp).wish()), [Order]);
+    }
+
+    /// `run` goes back to the full flush without a word, so the time of a connect would show it and no result.
+    #[test]
+    fn the_disk_of_this_mac_takes_the_flush_that_only_keeps_the_order() {
+        let temp = Temp::new();
+        let files = temp.open().unwrap();
+        files.set_wish(Wish::ThisBoot).unwrap();
+        for file in [&files.folder, &files.open_file(WANTED, libc::O_RDONLY).unwrap()] {
+            // SAFETY: the call has no pointer, and the descriptor is open.
+            assert_eq!(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) }, 0);
+        }
+        // What takes neither of the two is an error, and never a success.
+        let (socket, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let socket = File::from(std::os::fd::OwnedFd::from(socket));
+        assert!([Flush::Order, Flush::Full].iter().all(|flush| flush.run(&socket).is_err()));
     }
 
     /// Only what nobody understands has a line. The two normal lines and an absent file have none.
@@ -1435,7 +1566,7 @@ pub mod tests {
 
         // The rename fails: a folder has the name.
         fs::create_dir(temp.file("starts")).unwrap();
-        assert_eq!(files.write(STARTS, b"text"), Err(Error::new("rename in the state folder", libc::EISDIR)));
+        assert_eq!(files.write(STARTS, b"text", Flush::Full), Err(Error::new("rename in the state folder", libc::EISDIR)));
         assert_eq!(temp.names(), ["settings.json", "starts"]);
     }
 

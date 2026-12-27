@@ -163,6 +163,12 @@ struct LocationRowView: View {
     let pin: () -> Void
     @ViewState private var isHovered = false
 
+    /// The space that a plain list puts at each side of the content of a row. The fill of the row does not have it.
+    static let inset: CGFloat = 8
+    /// In a selected row that has the focus, the system makes each text without a colour white, for its own dark fill. This row
+    /// shows the selection with a light fill, so its title has the colour of a label by name.
+    private static let titleColor = Color(nsColor: .labelColor)
+
     var body: some View {
         HStack(spacing: 4) {
             Button(action: choose) {
@@ -175,12 +181,12 @@ struct LocationRowView: View {
                     .padding(.leading, CGFloat(max(row.indent - 1, 0)) * 20)
                     .accessibilityHidden(true)
                     if row.isSmall {
-                        Text(verbatim: row.title).fontDesign(.monospaced).layoutPriority(1)
+                        Text(verbatim: row.title).fontDesign(.monospaced).foregroundStyle(Self.titleColor).layoutPriority(1)
                         Text(verbatim: second).foregroundStyle(Color.ombraQuiet).lineLimit(1)
                         if let word { Text(verbatim: word).foregroundStyle(wordColor) }
                     } else {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(verbatim: row.title).font(.title3)
+                            Text(verbatim: row.title).font(.title3).foregroundStyle(Self.titleColor)
                             // The word of the place in use has its colour at the end of the line.
                             HStack(spacing: 0) {
                                 Text(verbatim: word == nil || second.isEmpty ? second : "\(second) · ").foregroundStyle(Color.ombraQuiet)
@@ -190,7 +196,14 @@ struct LocationRowView: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    if row.isRunning { ProgressView().controlSize(.small) }
+                    // Not the spinner of the system: it is white in a selected row.
+                    if row.isRunning {
+                        Image(systemName: "progress.indicator")
+                            .symbolEffect(.variableColor.iterative, options: .repeating)
+                            .font(.title3)
+                            .foregroundStyle(Color.ombraTint)
+                            .accessibilityHidden(true)
+                    }
                     if row.isChosen { Image(systemName: "checkmark").font(.title3.weight(.semibold)).foregroundStyle(Color.ombraTint) }
                 }
                 .frame(maxHeight: .infinity)
@@ -233,14 +246,15 @@ struct LocationRowView: View {
             .frame(width: 32)
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 16)
+        // The list adds `LocationRowView.inset` at each side. With it, the row has the 16 of a row on the other pages.
+        .padding(.horizontal, 16 - Self.inset)
         .frame(minHeight: row.isSmall ? 36 : 54)
         // The pointer and the selection show on the row itself: the card is its background.
         .background {
             if isSelected || isLit {
                 RoundedRectangle(cornerRadius: 12)
                     .fill(isSelected ? AnyShapeStyle(Color.ombraTint.opacity(0.22)) : AnyShapeStyle(.quaternary.opacity(0.5)))
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, 4 - Self.inset)
             }
         }
         .onHover { isHovered = $0 }
@@ -264,9 +278,6 @@ struct LocationRowView: View {
     private var isLit: Bool { isHovered && canChoose && !isSelected && !row.isCurrent }
     /// Of the server in use. The kit has the rule (AP-15).
     var word: String? { row.isInUse ? side == .exit ? inUse?.exit : inUse?.entry : nil }
-    private var detail: String {
-        [row.detail, row.isExcluded ? Texts.excluded : ""].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
     var help: String {
         let text = row.isExcluded ? Texts.excluded : side == .entry ? Texts.clickEntry
             : row.isCurrent ? inUse?.header ?? "" : Texts.clickConnect
@@ -280,9 +291,13 @@ struct LocationRowView: View {
         return row.isOpen.map { $0 ? hide(row.title) : show(row.title) }
     }
 
+    /// For VoiceOver: all that the eye gets from the row. A city below its country has no country in its line, and the spinner
+    /// has no words.
     var label: String {
-        [row.title, detail, word, row.isPinned ? Texts.pinned : nil].compactMap(\.self).filter { !$0.isEmpty }
-            .joined(separator: ", ")
+        let country: String? = if row.indent == 1, case .city(let city) = row.id.place { Places.country(city.country) } else { nil }
+        let parts = [row.title, country, row.detail, row.isSmall ? nil : row.count, row.isExcluded ? Texts.excluded : nil, word,
+                     row.isRunning ? Texts.connecting : nil, row.isPinned ? Texts.pinned : nil]
+        return parts.compactMap(\.self).filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
 

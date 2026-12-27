@@ -6,17 +6,30 @@ import SwiftUI
 /// has the space for the two columns (`OmbraApp`), so the page shows all of them. It is in the middle of the window, and it
 /// scrolls only when a long notice makes it higher than a small window.
 struct ConnectionView: View {
+    /// The space below the control that the notice of 4.3 has also while there is none: the height of a notice with two lines
+    /// and its buttons. A notice often comes some seconds after a click, when the pointer goes to "Cancel Connecting". Without
+    /// this space, the page gets higher and moves the control away below the pointer.
+    static let noticeSpace: CGFloat = 96
+
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var isStill
 
     var body: some View {
         ScrollView {
-            HStack(spacing: 24) {
-                hero.frame(maxWidth: .infinity)
-                cards.frame(width: 440)
+            VStack(spacing: 20) {
+                // Each column has its middle on one line, so a column that gets higher does not move the other one.
+                HStack(spacing: 24) {
+                    Hero().frame(maxWidth: .infinity)
+                    cards.frame(width: 440)
+                }
+                HStack(spacing: 24) {
+                    notice.frame(maxWidth: .infinity)
+                    // As wide as the cards, so that the notice is below the control.
+                    Color.clear.frame(width: 440, height: 0)
+                }
             }
             .padding(.horizontal, 32)
-            .padding(.vertical, 24)
+            .padding(.vertical, 16)
             .frame(maxWidth: 940)
             .frame(maxWidth: .infinity)
         }
@@ -24,15 +37,17 @@ struct ConnectionView: View {
         .defaultScrollAnchor(.center, for: .alignment)
         // The card of the numbers comes and goes with the tunnel.
         .animation(isStill ? nil : .spring(duration: 0.35), value: app.tunnel != nil)
+        .animation(isStill ? nil : .easeOut(duration: 0.2), value: app.notice?.kind)
         // Also when the user comes back from another section (AP-24).
         .onAppear { app.locationsShown() }
     }
 
-    /// The state, the control, and below them the notice of 4.3: its text says "the step below".
-    private var hero: some View {
-        VStack(spacing: 20) {
-            Hero()
-            if let notice = app.notice { NoticeView(notice: notice).frame(maxWidth: 400) }
+    /// The notice of 4.3, below the control: its text says "the step below". Only a notice that is higher than its space makes the
+    /// page higher.
+    private var notice: some View {
+        ZStack(alignment: .top) {
+            Color.clear.frame(height: Self.noticeSpace)
+            if let notice = app.notice { NoticeView(notice: notice).frame(maxWidth: 400).transition(.opacity) }
         }
     }
 

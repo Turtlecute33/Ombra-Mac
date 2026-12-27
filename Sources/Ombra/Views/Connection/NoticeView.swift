@@ -28,6 +28,7 @@ struct NoticeView: View {
         }
         .padding(14)
         .background(notice.isProblem ? Color.ombraRedFill : .ombraPanel, in: .rect(cornerRadius: 16))
+        .contrastEdge(.rect(cornerRadius: 16))
         .accessibilityElement(children: .contain)
     }
 }

@@ -95,12 +95,15 @@ struct MainActionItem: ToolbarContent {
     var body: some ToolbarContent {
         let wording = app.wording
         if let button = wording.button, button.kind != .manageAccount {
+            // As the large control: a button that works keeps its colour while it is off for a moment after a click (UO-4).
+            // `Navigator.toggle` sends nothing in that moment.
+            let isOff = ConnectControl.look(wording) == .off
             ToolbarItem(placement: .primaryAction) {
                 Button(app.controlLabel, systemImage: button.kind == .quickConnect ? "power" : "power.circle.fill",
                        action: navigator.toggle)
                     .fontWeight(.semibold)
-                    .foregroundStyle(button.isEnabled ? wording.tone.color : Color(nsColor: .disabledControlTextColor))
-                    .disabled(!button.isEnabled)
+                    .foregroundStyle(isOff ? Color.ombraQuiet : wording.tone.color)
+                    .disabled(isOff)
                     .help(Texts.Help.main(wording.headline, app.controlHelp))
                     .accessibilityLabel(app.controlLabel)
                     .accessibilityValue(wording.short)

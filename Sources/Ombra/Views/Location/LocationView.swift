@@ -41,7 +41,7 @@ struct LocationView: View {
             let running = app.wording.moon == .waxing ? app.target : nil
             // While the VPN is off, the mark is at the place that "Connect" uses.
             let rows = LocationRows(hosts: app.exits, pins: app.pins, inUse: app.tunnel?.exit, running: running,
-                                    chosen: chosen(isRunning: running != nil), isCurrent: app.isCurrent,
+                                    chosen: chosen(isRunning: running != nil), isCurrent: app.currentTest,
                                     permits: app.permits(on: .exit), search: query, open: open)
             // The first row is Quick Connect. The last choice has its check mark in the list, so it has no part of its own.
             return (query.isEmpty ? [rows.part("", [.any]), rows.part(Texts.pinned, app.pins)] : []) + rows.continents
@@ -63,6 +63,17 @@ struct LocationView: View {
             let inUse = app.inUse
             ForEach(parts.filter { !$0.rows.isEmpty }, id: \.title) { part in
                 Section {
+                    // A row, not the header of the section: a plain list keeps its headers at the top while the rows move, and
+                    // draws a band with a line behind such a header.
+                    if !part.title.isEmpty {
+                        GroupTitle(text: part.title)
+                            .padding(.bottom, 4)
+                            .padding(.leading, -LocationRowView.inset)
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.ombraWindow)
+                            .selectionDisabled()
+                    }
                     ForEach(Array(part.rows.enumerated()), id: \.element.id) { index, row in
                         LocationRowView(row: row, side: navigator.side, inUse: inUse, isSelected: row.id == selection,
                                         isEnabled: isEnabled, choose: { choose(row) }, toggle: { toggle(row) }, pin: { pin(row) })
@@ -71,8 +82,6 @@ struct LocationView: View {
                             // The rows of a part make one card.
                             .listRowBackground(CardSlice(isFirst: index == 0, isLast: index == part.rows.count - 1))
                     }
-                } header: {
-                    if !part.title.isEmpty { GroupTitle(text: part.title).padding(.bottom, 4).listRowInsets(EdgeInsets()) }
                 }
             }
             if !isExit && app.relays.isEmpty && query.isEmpty { noRelays.listRowBackground(Color.clear) }
@@ -168,6 +177,7 @@ struct LocationView: View {
         .padding(.horizontal, 14)
         .frame(height: 40)
         .background(Color.ombraPanel, in: .capsule)
+        .contrastEdge(.capsule)
     }
 
     /// Why the exits are off (EX-88).
@@ -265,11 +275,14 @@ private struct CardSlice: View {
 
     var body: some View {
         let (top, bottom) = (isFirst ? Card.radius : 0, isLast ? Card.radius : 0)
-        UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom, topTrailingRadius: top)
+        let shape = UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom,
+                                           topTrailingRadius: top)
+        shape
             .fill(Color.ombraPanel)
             // The system draws its own fill behind a selected row. The row shows the selection itself, so the fill of the window
             // is in front of that one, also at the round corners.
             .background(Color.ombraWindow)
+            .contrastEdge(shape)
     }
 }
 
@@ -285,6 +298,7 @@ private struct SideTabs: View {
         }
         .padding(4)
         .background(Color.ombraPanel, in: .capsule)
+        .contrastEdge(.capsule)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Navigator.Section.location.title)
     }

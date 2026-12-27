@@ -56,11 +56,11 @@ import Testing
         let hello: DaemonMessage = try Fixture.decode("replies", "hello")
         client.answer(hello)
         await settle()
-        #expect(app.service == .running && app.state == hello.state && app.version == "0.1.0" && app.lastWanted)
+        #expect(app.service == .running && app.state == hello.state && app.version == "0.1.1" && app.lastWanted)
         #expect(app.exits == hello.exits && app.relays == hello.relays)
         #expect(app.wording.second == "Traffic is protected." && app.wording.page == .main)
         await push(.sample("off"))
-        #expect(app.wording.headline == "Not connected" && !app.lastWanted && app.version == "0.1.0" && app.exits == hello.exits)
+        #expect(app.wording.headline == "Not connected" && !app.lastWanted && app.version == "0.1.1" && app.exits == hello.exits)
         client.push(try Fixture.decode("pushes", "noExits"))
         await settle()
         #expect(app.exits.isEmpty && app.relays == hello.relays && app.state == .sample("off"))
@@ -153,7 +153,7 @@ import Testing
         client.answer(try Fixture.decode("replies", "log"), to: .log)
         #expect(await number == testAccount)
         #expect(await trial && client.sent.contains(.log(detailed: true)))
-        #expect(await log == "ombrad 0.1.0\nphase off\n")
+        #expect(await log == "ombrad 0.1.1\nphase off\n")
     }
 
     @Test func withoutASessionNothingIsSentAndNothingIsASuccess() async {
@@ -166,6 +166,60 @@ import Testing
         app.disconnectToSignIn()
         await settle()
         #expect(client.sent == [.hello] && app.pending == nil)
+    }
+
+    /// A click on another place while the first `connect` waits is not a double click. Before, the VPN went to the first place,
+    /// and the row of the second one had the mark of the choice.
+    @Test func theLastPlaceThatTheUserChoosesIsTheOneThatCounts() async {
+        await start(.sample("off"))
+        app.connect(gothenburg)
+        app.connect(berlin)
+        app.connect(berlin)
+        await settle()
+        #expect(client.sent == [.hello, .connect(gothenburg)] && app.target == berlin)
+        #expect(app.wording.headline == "Connecting to Berlin")
+        await answer(.connect)
+        await push(.sample("connecting") { ($0.problem, $0.target) = (nil, gothenburg) })
+        await wait()
+        #expect(client.sent == [.hello, .connect(gothenburg), .connect(berlin)] && app.pending == .connect)
+        await answer(.connect)
+        await push(.sample("connecting") { ($0.problem, $0.target) = (nil, berlin) })
+        await wait()
+        #expect(app.pending == nil && client.sent.count == 3)
+
+        // "Cancel Connecting" also ends a choice that waits.
+        app.connect(gothenburg)
+        app.connect(berlin)
+        app.disconnect()
+        await answer(.connect)
+        await push(.sample("connecting") { ($0.problem, $0.target) = (nil, gothenburg) })
+        await wait()
+        #expect(client.sent.count == 4 && app.pending == nil && app.target == gothenburg)
+    }
+
+    /// The daemon answers these commands at once. If it hangs, the control must show an error and work again: a switch must not
+    /// stay at a value that the daemon never took. A command that asks the service waits as long as the daemon does.
+    @Test func aCommandThatTheDaemonAnswersAtOnceEndsAfter15SecondsWithoutAnAnswer() async {
+        await start(.sample("off"))
+        async let set = app.set(Change(lan: false))
+        async let log = app.diagnostics(detailed: false)
+        async let login = app.login(testAccount)
+        await clock.advance(by: .seconds(14))
+        #expect(app.pending == .login && client.sent.count == 4)
+        await clock.advance(by: .seconds(1))
+        #expect(await set == .other)
+        #expect(await log == nil)
+        #expect(app.pending == .login)
+        // A late answer of the daemon is not the answer to the next command.
+        await answer(.set)
+        async let again = app.set(Change(lan: false))
+        await settle()
+        await answer(.set, .saveFailed)
+        #expect(await again == .saveFailed)
+        await clock.advance(by: .seconds(60))
+        #expect(app.pending == .login)
+        await answer(.login, .invalidAccount)
+        #expect(await login == .invalidAccount)
     }
 
     /// Also when the daemon answers between the two clicks: the second one then finds the other main button.

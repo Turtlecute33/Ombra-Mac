@@ -102,6 +102,8 @@ public nonisolated enum Texts {
     public static let clearSearch = "Clear the search"
     public static let offlineReason = "Offline. Ombra needs a network with IPv4 to connect."
     public static let inUse = "In use"
+    /// Of the place that the VPN connects to now, for VoiceOver: the row shows a spinner.
+    public static let connecting = "Connecting"
     public static let securedBy = "Secured by"
     public static let node = "Node"
     public static let publicKey = "Public key"
@@ -270,7 +272,8 @@ public nonisolated enum Texts {
     public static let sni = "Relay SNI host"
     public static let sniDefault = "Default"
     public static let sniDetail = """
-        The name that the relay connection shows to the network. For networks that block Obscura. A change reconnects.
+        The name that the relay connection shows to the network. For networks that block Obscura. Press Return to use a \
+        new name. A change reconnects.
         """
     public static let sniInvalid = "Enter a host name, for example cdn.example.org"
 
@@ -297,6 +300,8 @@ public nonisolated enum Texts {
         administrator can read it. Off deletes it.
         """
     public static let detailedLogInclude = "Include the detailed log. It has addresses and places."
+    /// In place of `detailedLogDetail`, for a user of this Mac who did not log in to the account.
+    public static let detailedLogNotMine = "Only the user who logged in to this account can use the detailed log."
     public static let report = "Report a problem"
     public static let accountQuestions = "Questions about your account"
     public static let noSupport = "Obscura does not support Ombra."

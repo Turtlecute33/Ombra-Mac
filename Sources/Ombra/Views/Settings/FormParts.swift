@@ -73,8 +73,9 @@ struct WebLink: View {
     }
 }
 
-/// A control that sends its value at once (UI part 8). It is off while its command waits, and an error shows below it. The
-/// value of the daemon comes back by itself then.
+/// A control that sends its value at once (UI part 8). It takes no click while its command waits, and an error shows below it.
+/// The value of the daemon comes back by itself then. The control keeps its look in that time: one that is off for a moment
+/// makes all choices of its group dim at each click.
 struct Setting<Value: Equatable, Control: View>: View {
     @Environment(AppModel.self) private var app
     /// Of the daemon.
@@ -90,7 +91,7 @@ struct Setting<Value: Equatable, Control: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            control(Binding { sent ?? value } set: { send($0) }).disabled(sent != nil)
+            control(Binding { sent ?? value } set: { send($0) }).allowsHitTesting(sent == nil)
             // Below a row of a card, with the edge of its text.
             Group {
                 if let note { Note(text: note) }

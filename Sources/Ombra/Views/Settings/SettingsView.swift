@@ -49,11 +49,7 @@ struct SettingsView: View {
     /// A page with its title and the way back to the overview. Escape goes back too.
     private func sub(_ title: String, @ViewBuilder content: () -> some View) -> some View {
         CardPage {
-            Text(verbatim: title)
-                .font(.title.weight(.semibold))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 16)
-                .accessibilityAddTraits(.isHeader)
+            PageTitle(text: title)
             content()
         }
         .safeAreaBar(edge: .top) { BackBar(title: Navigator.Section.settings.title) { page = nil } }

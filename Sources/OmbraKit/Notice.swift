@@ -44,7 +44,9 @@ public nonisolated struct Notice: Equatable, Sendable {
             let fixes = code.fixes(state, isSlow: isSlow, nextServer: nextServer, hasAllowedRoute: hasAllowedRoute,
                                    isEntryLimited: isEntryLimited, hasHomebrew: hasHomebrew)
             let text = code.text(state, hasAllowedRoute: hasAllowedRoute, isEntryLimited: isEntryLimited, update: update)
-            self.init(.problem(code), text, fixes + (isOff && fixes.count < 2 ? [.dismiss] : []))
+            // The error of a refused change of the place stays while the old tunnel works, so the user can close it too.
+            let canDismiss = isOff || (error != nil && state.phase == .connected)
+            self.init(.problem(code), text, fixes + (canDismiss && fixes.count < 2 ? [.dismiss] : []))
         } else if isSlow {
             self.init(.signIn, "No answer yet. If this network has a sign-in page, disconnect, sign in, then connect again.",
                       isProblem: false, [.disconnectToSignIn])

@@ -32,7 +32,9 @@ enum Diagnostics {
         defer { isOpen = false }
         let noAnswer = Texts.diagnosticsFailed(Texts.noAnswer)
         guard var log = await app.diagnostics(detailed: false) else { return noAnswer }
-        let option = app.state?.settings.detailedLog == true ? Texts.detailedLogInclude : nil
+        // The daemon gives the second log only to the user who logged in.
+        let hasDetails = app.state?.settings.detailedLog == true && app.state?.canUseDetails == true
+        let option = hasDetails ? Texts.detailedLogInclude : nil
         guard let choice = await panel(Texts.diagnosticsFile, option, window) else { return nil }
         // Only now: the user must choose the second log each time.
         if choice.hasOption {

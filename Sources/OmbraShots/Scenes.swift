@@ -143,8 +143,10 @@ struct Scene {
             $0.pins = [City(country: "CH", city: "zrh")]
         },
         Scene(name: "popover-details", state: "connected", width: 1100, press: [Texts.details]),
-        // A click on a row: its selection, and the spinner of the connect.
-        Scene(name: "location-selected", state: "off", section: .location, press: [Texts.showCities("Canada"), "Toronto"]),
+        // A click on a row: its selection, and the spinner of the connect. The second label is the one that VoiceOver gets for the
+        // row of a city below its country.
+        Scene(name: "location-selected", state: "off", section: .location,
+              press: [Texts.showCities("Canada"), "Toronto, Canada, 2 servers"]),
         // Another VPN has the traffic, so no word here says "Connected" (AP-15).
         Scene(name: "location-other-vpn", state: "otherVpn", section: .location),
         Scene(name: "location-lock-broken", state: "connected", section: .location) { $0.lock = .broken },

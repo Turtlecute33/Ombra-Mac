@@ -1,7 +1,7 @@
 # Ombra Mac: design
 
 This document is the single source of truth for Ombra Mac. Code comments cite it as "DESIGN §x.y".
-It was revised on 2026-12-24, because the owner changed the direction (§2.1), and after three reviews (`docs/review/v2-*.md`). On 2026-12-25 it got each change of the build round and of the four code reviews (§16). It describes the code of version 0.1.0 as it is. No part of it ran as root yet.
+It was revised on 2026-12-24, because the owner changed the direction (§2.1), and after three reviews (`docs/review/v2-*.md`). On 2026-12-25 it got each change of the build round and of the four code reviews (§16). On 2026-12-27 it got the changes of four more reviews (§16.7). It describes the code of version 0.1.1 as it is. No part of it ran as root yet.
 
 Contents: 1 Purpose. 2 Decisions. 3 Goals. 4 Architecture. 5 The daemon. 6 Sequences. 7 IPC. 8 The app. 9 Security. 10 Privacy.
 11 Performance. 12 Dependencies. 13 Build and release. 14 Tests. 15 Platform assumptions. 16 Build record. 17 Open for the owner. 18 Open risks.
@@ -63,7 +63,7 @@ Rule: no text of the project says "better protection" or "faster" before the nam
 | E5 | Official words for the state. The lock is a second line. No text claims leak protection unless the self-test passed |
 | E6 | The app can show and copy the account number after an explicit action. The daemon gives it only to the pinned app, on its own command, never in a state and never in a log |
 | E7 | One unsigned `.pkg` (Homebrew cask, or `sudo installer`) |
-| E8 | The core is the git submodule `core/` (the Ombra repo at `f6c742e`). The daemon turns on its patch C1 (owner, 2026-12-26). C2 is in the core, but off (PF-32) |
+| E8 | The core is the git submodule `core/` (the Ombra repo at `4209ff7`). The daemon turns on its patch C1 (owner, 2026-12-26). C2 is in the core, but off (PF-32), and so is P64 (PF-36) |
 | E9 | The root probe is no gate. The first install is the first root test. So each platform assumption that is not proven has a defined behaviour at run time that leaves the Mac usable and tells the truth (§6.17) |
 | E10 | **Direction, 2026-12-25, after the first install.** The owner: the UI "still looks a bit chaotic and too crowded, too much sub text, informations", "reorganize everything and give to the UI a more minimal and original modern approach". The first answer of the lead was a small window with four tabs, a route in one line and an info button for each text. Of this, only the tabs stay (E11) |
 | E11 | **Direction, 2026-12-25, about that answer.** The owner: "super empty and small", "Take more inspo from ombra app, the only thing i really like is the menu on top with the 4 tab", "remove speed in up and down when clicking on the icon in the navbar, i want just essential htings in the UI". The lead reads it as the Ombra style (UI part 0): the four tabs, a larger window, and each page after its screen of Ombra Android: the state in large words, one large round connect control, the route card and the card of the live numbers, cards with a title and one line for each row, and an overview of Settings with a page behind each row. The status menu has no "Live Usage". It changes the choice of UI part 1 (a sidebar with the six official sections, each control with its text on one page). The words of the states, the honesty rules of §8.4 and the rules of the account number (§8.9) do not change |
@@ -139,7 +139,7 @@ Each one closes a conflict between the new scope and an older rule, or a questio
 | N11 | The root probe of M0 is deleted, all three runs | E9: it is no gate. It has 5,575 lines and the daemon about 3,300, each change of `Machine` changes it too, and T1 to T7 and T22 test the same assumptions on the real daemon (BP-10). §15 keeps what a fault means |
 | N12 | The daemon calculates the account plan and gives no raw account data to the app | One rule set, and less data leaves the root process (C.5) |
 | N13 | A new tunnel device opens before the old one closes | Closing first removes the routes for some milliseconds at each connect and each exit change. Without a lock, traffic goes direct in this gap (SE-6) |
-| N14 | The account belongs to the macOS user who logged in. Only this user can read the number or delete the account. Each user at the screen can disconnect and log out | The app is for all users of the Mac, and Touch ID only proves the user at the screen (SE-2) |
+| N14 | The account belongs to the macOS user who logged in. Only this user can read the number, delete the account, read the detailed log or change its setting (§5.11). Each user at the screen can disconnect and log out | The app is for all users of the Mac, and Touch ID only proves the user at the screen (SE-2) |
 | N15 | "Keep detailed logs" (EX-160) is in the scope, off by default. The debug bundle of the core (EX-193) is dropped | The daemon has its own log subscriber, so no change of the Ombra repo is necessary (XP-9). The first install needs it most. The bundle contacts other hosts and writes outside our sandbox |
 | N16 | One type `Place` for the choice of an exit and of an entry relay | The core has the same shape for both. One check, one coder, one tree, one row view (BP-13) |
 | N17 | No field of `set` is null. `sniHost` = `""` means the default | An absent field means "no change", and neither `serde` nor `Codable` can tell null from absent (BP-7) |
@@ -618,7 +618,7 @@ The core sends a config at each connect try (CB-4, LS-14): first a placeholder, 
 - **What is an error of Replace:** the device, a route, the reader, and in strict mode a load of the rules that failed, if no look shows an empty anchor (LO-1). In default mode an error of a load is only a fault of the lock. An error of the DNS service is `Fault::Dns` in both modes: the config counts as applied (N3).
 - **After an error of Replace** the new device closes. If an old one exists, it stays open without a sender, and first its routes and rules are set again: the traffic waits (MT-26). If there is none, the rules are loaded without part U and the DNS service is withdrawn (L4, L10). The result is `Err`.
 - After `Fault::Device` and with no device open, `Control` applies the placeholder at the next 5 s tick. As soon as a device is open, it ends the wait of the core one time with `retry_connect_now()`. If the real config fails again and again, the wait of the core stays, because each of its tries makes a tunnel at the API.
-- When the reader ends, `Control` gets an event and does Replace with the config and the sender that it has (CI-3).
+- When the reader ends, `Control` gets an event and does Replace with the config and the sender that it has (CI-3). A second end less than 5 s after such a Replace does nothing: the next tick repairs a tunnel without a device (§5.7.4), so a device that always fails gives about two new devices each 5 s and not a loop without an end. An old event, for a device that has a reader, does nothing.
 - The core does not see a dead device and stays `Connected`. So `view` looks at the device too: without a running reader the phase is `connecting` with `problem = setupFailed`.
 
 **Network generation.** `NetworkInterface.network_handle` is a counter. It goes up when the network changes on the same interface (CB-10). See §5.8.
@@ -653,7 +653,7 @@ The core is not edited in this repo (E8). Each row needs a change in the Ombra r
 **Reader.** One tokio task with `AsyncFd`. It is the logic of `android/tunnel.rs` in the core (P4, P24):
 - One batch has 100 reads at most, as many as the `PacketBuffer` of the core holds. It ends sooner if the device is empty. The limit counts reads and not packets, so that a flood of foreign packets cannot hold the one worker. Each read includes the 4-byte header.
 - Take the slice from byte 4. Drop the packet if its source is not the tunnel address: `keep(packet, v4, v6)` reads bytes 12 to 16 for IPv4 and 8 to 24 for IPv6. A short packet or another version is dropped.
-- Before each batch, ask `QuicWgConnPacketSender::room`. While the send queue of the tunnel holds 4 ms of data (at least 4 and at most 145 full-size packets), do not read, and look again each millisecond, with the sender of that time. A batch ends when it fills the room. The packets then wait in the queue of the interface (FQ-CoDel of macOS), where each flow has its own queue, a quiet flow goes first, and TCP slows down with no lost packet. Handshakes, keepalives and liveness probes go directly to the core and never wait here (core patches P60 and P63).
+- Before each batch, ask `QuicWgConnPacketSender::room`. While the send queue of the tunnel holds 4 ms of data (at least 4 and at most 145 full-size packets), do not read, and look again each millisecond, with the sender of that time. After 8 looks in a row without room the wait is 4 ms, until the first room: a tunnel can have no room for seconds (a dead path, no network, an uplink below about 1.3 Mbit/s), and 1000 wakeups each second would only use energy. A batch ends when it fills the room. The packets then wait in the queue of the interface (FQ-CoDel of macOS), where each flow has its own queue, a quiet flow goes first, and TCP slows down with no lost packet. Handshakes, keepalives and liveness probes go directly to the core and never wait here (core patches P60 and P63).
 - Give the batch to `QuicWgConnPacketSender::send` one time. If the device is not empty then, yield.
 - The kernel has a queue for each flow only in front of the socket of the device. In the socket all packets are one line, so a ping waits there behind the packets of an upload: 64 full-size packets are 66 ms at 10 Mbit/s. So the reader sets the limit of that line with `set_pending` (PF-34). While the tunnel has room, the line is empty, and the limit is 64, which gives the reader the most packets for each wakeup. While the tunnel is full, the limit is the number of packets that the tunnel takes in 2 ms, at least 1 and at most 64: 2 at 10 Mbit/s, and 64 from about 330 Mbit/s. The reader counts its packets in periods of 100 to 200 ms. A period is "full" if a look found no room or a batch took all the room. After a longer time without an end, a new period starts and the limit stays. A device that refuses a value keeps its last one: the log gets one line, and the reader does not ask again.
 - The sender is behind a mutex, which the reader takes two times for each batch: for the room and for the send. The two addresses are values of the reader, because a live device never changes them (§5.3.5).
@@ -839,7 +839,7 @@ The self-test sends one real packet for each family:
 `lock` in the state (L1): `broken` if a step of the lock or the last test of one family failed, or if §5.7.6 removed the rules. Else `ok` if one family is `ok`. Else `off`. While the Mac is online and wants the VPN, `off` for 60 s counts as `broken`, with its own log line and without a new lock: a test that never gives a result proves nothing (SE-11). A network change resets both results and the 60 s. IPv6 on an interface without a global IPv6 address does not count, and its old result goes away.
 
 - The counters belong to rules that only this packet matches (LK-7, SM-7, PL-14). All rules load in one transaction, so these rules are present only with all others.
-- `Control` calls `Machine::set_interface` and then `check` only if `choose` gives another result than before. Else each store notification would set `lock` to `off`.
+- `Control` calls `Machine::set_interface` and then `check` only if the interface of the core (name, index, generation of §5.8) is another one than before. Else each store notification would set `lock` to `off`. A signature that comes some 100 ms after the address is the same network: the results of the lock stay, and about 10 runs of `pfctl` do not start a second time.
 - For IPv6, an error of the look at the addresses is `broken` and not "no address": a test that cannot run must not go away without a word (LO-13).
 - An `ECONNREFUSED` without a higher counter is no proof: a router on the way can also send a reset (LG-1).
 - A sysctl that is absent after a macOS update does not give `broken`: the packet test decides. But then `oldFlows` is true, because user-space networking is not known (OR-10).
@@ -866,7 +866,7 @@ An exit could send 20 packets that nobody asked for before it answers one time. 
 - One `SCDynamicStore` with `SCDynamicStoreSetDispatchQueue` watches `State:/Network/Service/[^/]+/IPv4`, `State:/Network/Global/IPv4`, `Setup:/Network/Global/IPv4`, our three DNS keys, and `State:/Network/Interface`, whose list changes when a `utun` comes or goes. Debounce: 100 ms after the first key. macOS stores the keys of one change some milliseconds apart (65 ms in one wake), and the tunnel moves only after the debounce.
 - `choose(snapshot) -> Option<Phys>` uses only the snapshot and the index of the interface at this moment. It takes the first service of `ServiceOrder` that has `Addresses`, `Router` and an interface that does not start with `utun`, `ipsec` or `ppp`. It never uses `PrimaryInterface`: after the connect this is our utun (MT-28). `online` in the state means that `choose` gives a result. So PPPoE and a network with only IPv6 count as offline: the relay sockets are IPv4, and a `ppp` device can be another VPN. The text names IPv4 (XP-20).
 - `Phys` is the name, the index from `if_nametoindex`, and a key: service ID, first address, router, `NetworkSignature`.
-- Generation: a counter. It goes up when the key is different from the last key that was not empty. A signature that comes after the address does not count: else one change moves the tunnel two times. The value goes to `network_handle`, `mtu_hint` is `None`. No service gives `None` at once: the core itself waits 5 s before it gives up the tunnel (EX-175).
+- Generation: a counter. It goes up when the key is different from the last key that was not empty. A signature that comes after the address does not count: else one change moves the tunnel two times and tests the lock two times (§5.7.5). The value goes to `network_handle`, `mtu_hint` is `None`. No service gives `None` at once: the core itself waits 5 s before it gives up the tunnel (EX-175).
 - `other_vpn(snapshot) -> bool`: in `State:/Network/Global/IPv4`, `PrimaryInterface` is a tunnel interface, and `PrimaryService` is not the ID of our DNS service (§5.6). The name of our device does not count: after our disconnect another VPN can get the same number (L7).
 - `is_ours(snapshot) -> bool`: `PrimaryService` is our ID.
 - Power: `IORegisterForSystemPower` with `IONotificationPortSetDispatchQueue`. For `kIOMessageCanSystemSleep` and `kIOMessageSystemWillSleep` the callback calls `IOAllowPowerChange` at once. `kIOMessageSystemHasPoweredOn` (`0xe0000300`) sends `Event::Wake`. [owner T7]
@@ -908,13 +908,13 @@ The network key holds addresses. It never goes to the log or to the app.
 - **What a log out resets** (EX-125): `entry`, `transport`, `padding`, `smallMtu`, `speedMtu`, `dns`, `sniHost`, `keyAge`, `pinnedRelays`, `killSwitch`, `connectAtLaunch`, `detailedLog` (its file is deleted), and `login-user`. The core resets the pins, the last places and its lists. **Kept:** `strict`, `lan` and `hosting`, because a log out must not weaken a protection. (Android keeps the hosting rules too. After the reset of `entry` and of the exit, each rule still has its route.)
 - **Safe open.** Each file is opened relative to the descriptor of the folder with `openat`, `O_NOFOLLOW` and `O_CLOEXEC`. A temporary file also gets `O_EXCL`. After the open, `fstat` must show a normal file, owner root, one link. Else it is an error, and the target is not touched. A wrong `ombrad.lock`, `ombrad.log` or `detailed.log` loses its name, and the daemon opens it one more time. A folder with such a name stays an error (code-pre-sandbox PS-3). Reason: code in the sandbox could put a link in the folder, and the next start or `--cleanup` opens files outside the sandbox (PI-6). The profile also permits only normal files in the folder (IN-3).
 - The daemon makes the folder `core` before the sandbox. `check_core` opens `core/config.json` in the same way before the core reads it. The limit is 16 MiB, and an absent file is good (IN-V2). A file of a wrong size, owner or kind gets the name `config-backup-refused.json` with one log line, and the core starts without an account (code-pre-sandbox PS-3). An absent folder is an error: only a new start can make it (code-pre-sandbox PS-8).
-- Write: a new file in the same folder, `fsync`, `rename`, `fsync` of the folder. After an error the new file can be there and not be safe on the disk. So `Control` then writes the old settings, or deletes the wish, again.
+- Write: a new file in the same folder, `fsync`, `rename`, `fsync` of the folder. After an error the new file can be there and not be safe on the disk. So `Control` then writes the old settings, or deletes the wish, again. The `fsync` is `F_FULLFSYNC`, which also empties the cache of the drive. One exception: a change of `wanted` whose old and new line both end with the boot (a boot ID, or no file) uses `F_BARRIERFSYNC`, which only keeps the order "content before name". A power failure ends the boot and with it such a wish, and a crash of the daemon loses no write. The main thread waits for this write in each Connect and each Disconnect: about 1.7 ms in place of 7.8 ms for a Connect, and 0.9 ms in place of 3.5 ms for a Disconnect (medians of 30 calls, debug build, this Mac, estimates). A line that is on after a restart (`always`, a damaged line, a line that cannot be read) keeps the full flush in both directions, and so does each other file. If the call fails, the full flush runs.
 - The lock never depends on a write. A write error of the log or of `starts` is only a warning (OR-19). `connect` on a full disk replies `saveFailed` and changes nothing.
 - Each time the daemon opens the folder and the attribute `com.apple.metadata:com_apple_backup_excludeItem` is absent, it sets it with `fsetxattr`. The value is a fixed property list of 61 bytes with the string `com.apple.backupd` [checked]. So the exclusion comes back after a restore (OR-17). This works only before the sandbox (L6).
 
 ### 5.10 Secrets
 - The core writes the only secret file. The daemon never copies a secret into its own files.
-- The number is in the memory of the daemon while a login exists. There is no `zeroize`: the core keeps the number as plain text in its config (SM-17, CI-18). The protections are the hardened runtime, no core dumps and the 0700 folder.
+- The number is in the memory of the daemon while a login exists. There is no `zeroize`: the core keeps the number as plain text in its config (SM-17, CI-18). The protections are the hardened runtime, no core dumps and the 0700 folder. `Core` 0 in the plist stops only a core file: after a crash, macOS still writes a report (`.ips`) with the registers and the stacks of each thread to `/Library/Logs/DiagnosticReports`, and sends it to Apple if "Share Mac Analytics" is on (§9.4). No test shows if a part of the number can be in such a report.
 - **The one way out of the number is the reply to `accountNumber`** (E6). Its type `AccountNumber` has no `Display`, its `Debug` text is hidden, and only this one reply can serialize it. No state, push or log line can hold it: `Status` of the core contains it, so `Status` never leaves `engine.rs`, and `view` builds the IPC state field by field (OP-22). The daemon cannot check Touch ID; the app does it (§8.9).
 - It gives this reply only to the user who logged in (N14, §7.3). A change of the user during a login does not change the owner: it is the user of the command (AN-5). Touch ID proves only the user at the screen, and each user of the Mac can open the app.
 - `logout` calls the core logout. It deletes the number, the token and the key from memory and from disk (`change_sync`), and the core deletes its backups. If the disk write fails, the reply is `saveFailed`, the number is still on the disk, and Log out can be used again: a second call writes the file again (CI-4). The core has no account in memory then, so the app shows it on the page Log In, with "Log out". After a new start of the daemon the account is back and belongs to nobody, because each log out deletes `login-user`. Each user can log out again (AN-3).
@@ -930,8 +930,8 @@ One own `tracing::Subscriber`. It writes to `ombrad.log`. Not to the unified log
 - **The first install is the first root test (E9), so each failed step has a line** with its fixed name and its number (`sys::Error { step, code }`): each system call, each `pfctl` run, the sandbox, the pin, each step of the lock, each route, the DNS service. Also logged: each lock and unlock with its reason, each change of phase, problem and `lock`, self-test results, both tests of §5.7.6, the memory-tagging check, dropped-packet counters. At the 60 s check, a counter of `pf_counters` gets a line only with two times the packets of its last line, or with less. A line for each change would fill the file in half a day, and the first lines of a fault would be lost.
 - After a failed `pfctl -f`, `-E`, `-F` or `-X`, the log also has the first 200 printable characters of its error text, one time for each new text. These commands get only our own text, so the error has no address of the user. The text of a failed `-s` command is never logged: it can show rules of other programs.
 - At 512 KiB the file is made empty and starts again. There is no second file of this kind. A line has 8 KiB at most. Before the file is open, the early lines are in memory, 64 KiB at most, and the first ones win. In both files, a run of 20 or more digits becomes "(number)", and a control character becomes a space.
-- **"Keep detailed logs"** (EX-160, N15). With `detailedLog` on, `detailed.log` gets each event of the daemon and of the core from INFO on, with its text and all fields: addresses, relays, places. It has the mode 0600 in the root folder, a limit of 2 MiB and the same rule at the limit. Off, a log out and a delete of the account delete it at once. No line of the core writes the account number or the token. The debug text of its type for the number shows only the first three digits [checked]. The replacement of 20 digits is the second net.
-- **The command `log`** gives the text of `ombrad.log`, with some lines before it: version of the daemon, `phase`, `lock`, `problem`, `oldFlows`, `online`, `strict`, `transport`, and for `entry`, `dns` and `sniHost` only the word `default` or `changed`. The app adds its version and the macOS version and lets the user choose the place of the file (EX-192). No account number, address or place is in it. It works in recovery mode and without a login. With a wrong state folder, it gives the early lines from memory. `{"detailed":true}` adds the text of `detailed.log`; the app sends it only after the user set the check box of the save panel (UI 9.2).
+- **"Keep detailed logs"** (EX-160, N15). With `detailedLog` on, `detailed.log` gets each event of the daemon and of the core from INFO on, with its text and all fields: addresses, relays, places. It has the mode 0600 in the root folder, a limit of 2 MiB and the same rule at the limit. Off, a log out and a delete of the account delete it at once. Its lines are those of the user who logged in (N14): only this user gets them and changes `detailedLog`. While no account is logged in and no user is stored, each user can, because the first install and the page Log In can need it. In recovery mode the file `login-user` decides. A start that finds no account but a stored user (the core lost its account without a log out) deletes the file before each user can read it again, and the log goes on in a new file. No line of the core writes the account number or the token. The debug text of its type for the number shows only the first three digits [checked]. The replacement of 20 digits is the second net.
+- **The command `log`** gives the text of `ombrad.log`, with some lines before it: version of the daemon, `phase`, `lock`, `problem`, `oldFlows`, `online`, `strict`, `transport`, and for `entry`, `dns` and `sniHost` only the word `default` or `changed`. The app adds its version and the macOS version and lets the user choose the place of the file (EX-192). No account number, address or place is in it. It works in recovery mode and without a login. With a wrong state folder, it gives the early lines from memory. `{"detailed":true}` adds the text of `detailed.log`; the app sends it only after the user set the check box of the save panel (UI 9.2). Another user than the owner gets the plain log and one fixed line that says who can read the detailed log, so the diagnostics can still be saved. The app shows no check box to that user, and its switch is off with this reason.
 
 ### 5.12 Exit and crash recovery
 **The daemon has no clean exit. Each end is a crash, and each start repairs** (SM-6). The daemon ends by itself only for "Try again" (§5.2.1), without its listener or its runtime (§5.2 step 5), and for rules that only a start can remove (§5.7.4, §5.7.6). There is no signal handler: `SIGTERM` (launchd stop, upgrade, shutdown) ends the process with the default action. The core writes its config with a temporary file and a rename, so no write is lost in the middle.
@@ -1072,7 +1072,7 @@ Each assumption that the VPN needs has a row here. The log names the failed step
 | The states of the tunnel let answers in | The counters of `ombra-tun` and `ombra-tun-in` | §5.7.6 | The same |
 | `pfctl` works in the profile | Its exit status and output | As a failed lock. Default mode replaces devices without rules. For rules from before the sandbox: one new start (§5.7.6) | "Routing only" |
 | Device, address, routes work, two devices at the same time work, and foreign `/1` routes lose (O-3) | `Fault::Device` | Close the new device, keep an old one without a sender, else withdraw DNS. `Err` to the core, a new try each 5 s | "Connecting…", `setupFailed`, "Try Again". If the lock is not `ok`: the line that traffic can go direct |
-| The reader ends while connected | `ReaderEnded` | Replace with the last config | `connecting`, `setupFailed` if it does not work again |
+| The reader ends while connected | `ReaderEnded` | Replace with the last config. A second end in 5 s waits for the tick | `connecting`, `setupFailed` if it does not work again, and until the tick after a second end |
 | Our DNS service becomes the one of the Mac (O-4) | `dns_intact`, `is_ours` after 5 s | Publish again each 5 s. The tunnel stays | "Connected", `dnsFailed`, "Try Again". Without a proven lock, at once: "Your network can see the names that you look up." |
 | The bound relay socket keeps its route (O-4) | The core loses the tunnel or finds no relay | The core tries again | `noRelay`, "Use TCP/TLS" |
 | The monitor sees each network (O-8) | No proof. The checks run at each wake and each 60 s | | "Offline", or "Reconnecting…" until the next event |
@@ -1123,7 +1123,7 @@ The contract (PI-10). Each point has a C test in one process, without root:
 2. A result other than 0 on the listener ends the daemon with status 1, as the end of an active listener does (§7.2). A result other than 0 on a peer cancels that peer (MP-25).
 3. The hash is in the binary: `option_env!("OMBRA_APP_CDHASH")`. Without the value, the listener does not start and the process ends with status 1. A value that is not 40 hexadecimal digits stops the build (IP-4).
 4. `xpc_connection_get_euid` must be equal to the owner of `/dev/console`. The shim checks it for a new peer, for each message and before each push. If it is not equal, the shim cancels the peer (PI-8). So a second user gets no state and takes no place.
-5. **The user of the account** (N14, SE-2). `Control` compares the user ID of the message with `login-user`. If they are different, or if no user is stored, `accountNumber` and `deleteAccount` get `other`, and the core gets no call. In the state, `account.mine` compares it with the user of the last request: pushes go only to the user at the screen, and each app sends `hello` when its user comes back.
+5. **The user of the account** (N14, SE-2). `Control` compares the user ID of the message with `login-user`. If they are different, or if no user is stored, `accountNumber` and `deleteAccount` get `other`, and the core gets no call. The same user owns the detailed log (§5.11): a `set` that changes `detailedLog` from another user gets `other` and changes nothing, and `log` gives that user no line of `detailed.log`. In the state, `account.mine` compares it with the user of the last request: pushes go only to the user at the screen, and each app sends `hello` when its user comes back.
 
 A peer that fails the pin never reaches the JSON decoder. The pin with a real launchd job is not proven. [install]
 If the first install shows that it does not work, use the string form `cdhash H"…"` and add its two Mach lookups to the sandbox (MP-15). A Unix socket is not a fallback.
@@ -1478,6 +1478,9 @@ The model also has the three times of the texts: 5 s of errors, 10 s of `connect
 
 Rules of the session:
 - After the answer to `disconnect`, or to a `connect` without an error, the command stays pending until the state agrees (for a place: `state.target` is this place): at least 0.5 s, at most 5 s (AP-1, AP-2). A `connect` or `disconnect` without an answer for 15 s sets the notice 1 of UI 4.3. Nothing is sent again (AP-11).
+- The words follow the state, not the command: "Disconnecting" shows only until the state says `off` (UI 3.1 row 4: "no result yet"). The command still stays its 0.5 s, and a click on Connect in that time sends nothing, so a double click is one command.
+- A click on another place while an own `connect` waits is not a double click. The model keeps this place, shows it as the target at once, and sends its `connect` when the first one has its answer. "Cancel Connecting" ends such a choice.
+- A command that the daemon answers at once (`set`, `pin`, `log`, `accountNumber`, `rotateKey`, `endNewAccount`) has no answer after 15 s if the daemon hangs. The model then gives nil, as for a lost session: the control shows its error and works again. A late answer does nothing. The commands that ask the service keep the 65 s of the daemon.
 - `disconnect(within:)` waits for a `connect` that has no answer yet, and then disconnects (AP-18). A page opens only after the result `off`, never if the lock did not open (AP-17).
 - A lost session sets `state`, `version`, the lists and `pending` to nil at once. So the app never shows an old state.
 - `DaemonClient` is a protocol (`open`, `send`, `close`) with a real type `XPCClient` and a fake type in the tests. Handlers run on a background queue and only decode. Each `open` makes a new `XPCSession`.
@@ -1589,7 +1592,7 @@ UI 7.4 has the flow. The security rules:
 6. Plain WireGuard in Speed mode: a new parser path of the core with network data, in the same sandbox.
 7. More text from the API reaches the app (names, links). The app shows it with `Text(verbatim:)` and opens a link only if it starts with `https://`.
 8. `log` gives the log to the user. §5.11 says what is never in it.
-9. The detailed log has addresses and places (N15). It is off by default, only root can read it, and it leaves the daemon only after the user set a check box.
+9. The detailed log has addresses and places (N15). It is off by default, only root can read it, and it leaves the daemon only after the user set a check box, and only to the user who logged in (§5.11).
 
 ### 9.3 Seatbelt profile (`daemon/sandbox.sb`)
 **The file is the source of its text**, with a comment at each rule. This document has no copy of it, so there is no second text that can differ: `sandbox.rs` takes the bytes of the file with `include_str!`, and the profile tests and `test.zsh` use the same file.
@@ -1621,6 +1624,7 @@ The README has the same list.
 12. The self-test, the pin and the count of old flows depend on code of Apple that is not public.
 13. If a relay does not take the post-quantum key exchange (C1, T13), its handshake uses X25519. A recorded handshake could then be opened in the future.
 14. Ombra cannot lock the Mac before the first network comes, because a connect needs a network (N8), as in the official app. To be covered from the first packet of a new network, connect before you leave a good one and keep the VPN on, or use the kill switch.
+15. After a crash of the daemon, macOS writes a report with the registers and the stacks of each thread, and sends it to Apple if "Share Mac Analytics" is on (§5.10). The daemon holds the account number, the token and the key in its memory. The README tells the user to turn that setting off. No test shows what such a report of the daemon holds.
 
 ## 10. Privacy
 ### 10.1 Hosts
@@ -1653,6 +1657,9 @@ No system change for an equal config (§5.3.5). The state comes by push. The rel
 - Idle target, connected and with no window: 2 to 3 wakeups each second (estimate). One of them is `traffic` for the arrows of the icon (EX-37). It stops when the display sleeps. The 5 s look adds 0.2 and starts `pfctl` two times (about 8 ms, estimate).
 - In default mode, each packet of the local network walks the rules, because they keep no state (N1). T11 measures the cost for a large copy to a file server.
 - Memory tagging costs 0 to 4 % CPU (PF-29, estimate).
+- The limit of the window by delay (core patch P59) goes off for 2 to 16 s after each short dip of the rate of the link, and Wi-Fi has such dips all the time. Core patch P64 keeps it on: in the lab model the ping during an upload with dips is 30 ms in place of 41 to 185 ms. But on a link with much jitter it costs 24 % of the rate, so it is behind the cargo feature `delay-cap-dips` and off, as C2 (PF-36). The daemon of 0.1.1 has the behaviour of build 9 there.
+- After a sleep of more than 20 minutes the tunnel is dead at the wake, with no 2 s of probes (core patch P65, PF-38).
+- A Connect waits about 1.7 ms for the file of the wish, not 7.8 ms, and a late signature of a Wi-Fi join starts no second test of the lock (PF-39).
 - While the tunnel is full, the socket of the `utun` holds the packets of 2 ms, not 64 packets (§5.4, PF-34). The send queue of the core keeps at least 4 packets, not 20, and its limit of the window by delay works from 0.5 Mbit/s, not from 4 Mbit/s (core patch P63, PF-35). In the lab model, the ping during an upload is about 81 ms in place of 160 ms on an uplink of 10 Mbit/s, 45 ms in place of 56 ms on 50 Mbit/s, and 133 ms in place of 465 ms on 3 Mbit/s, with the same rate (4 flows, 2 or 3 runs in turn, estimates, idle 44, 23 and 66 ms). From about 330 Mbit/s nothing changes. The model has no real `utun`: T11 measures it.
 
 ### 11.2 Waits for a measurement
@@ -1702,7 +1709,7 @@ Ombra-Mac/
   CLAUDE.md   AGENTS.md -> CLAUDE.md   README.md   LICENSE   .gitignore   .gitmodules
   Package.swift
   Sources/OmbraKit/        Sources/Ombra/{App,StatusItem,Views,UI}/        Sources/OmbraShots/        Tests/OmbraKitTests/
-  core/                    git submodule: the Ombra repo at f6c742e (E8). Used: core/rust/
+  core/                    git submodule: the Ombra repo at 4209ff7 (E8). Used: core/rust/
   daemon/                  Cargo.toml Cargo.lock .cargo/config.toml rust-toolchain.toml rustfmt.toml build.rs sandbox.sb csrc/ src/
   fixtures/                ipc.json (tests of both languages), pf/*.conf (the forms of the rules)
   packaging/               scripts/{preinstall,postinstall} hardening.entitlements ombra.rb.in test/run.sh
@@ -1734,7 +1741,7 @@ Ombra-Mac/
 | `/Applications/Ombra.app` | root:wheel 0755 |
 | `/Library/PrivilegedHelperTools/app.ombra.mac.daemon` | root:wheel 0755 |
 | `/Library/LaunchDaemons/app.ombra.mac.daemon.plist` | root:wheel 0644 |
-| `/Library/Application Support/Ombra/` | root:wheel 0700, made by the daemon |
+| `/Library/Application Support/Ombra/` | root 0700, made by the daemon. Its group is the one of the folder above it (`admin` on this Mac): with the mode 0700 the group has no access, and the daemon checks only the owner and the mode |
 
 During an install, `app.ombra.mac.daemon.new` is next to the daemon (§6.1). Each uninstall also deletes it.
 
@@ -1802,7 +1809,7 @@ The README has these points, in the order of the Mac rules:
 5. Install: only `brew install turtlecute33/tap/ombra` (the full name, because of tap trust, MP-21) or `sudo installer -pkg … -target /` after a check of the SHA-256. A double click does not work.
 6. Uninstall in `<details>`: Homebrew, the commands for a direct install with `--cleanup` first, how to delete the account number, the ways out of §5.13.
 7. Privacy: §10, the hosts, API calls outside the tunnel, the links with the account number, the referral switch, "a copy of the number stays on this Mac", the detailed log.
-8. New Mac: "On the new Mac, log out, then log in again. This makes a new device key." Several users on one Mac: only the user who logged in can see the number or delete the account. Each user at the screen can disconnect and log out.
+8. New Mac: "On the new Mac, log out, then log in again. This makes a new device key." Several users on one Mac: only the user who logged in can see the number, delete the account or use the detailed log. Each user at the screen can disconnect and log out.
 9. App size, memory use, the reason for no App Sandbox.
 
 `CLAUDE.md`: the Mac rules by reference, then the differences: macOS 27, arm64, the `ViewState` alias with SDK 27.3, `.pkg` and not DMG, no Keychain, no App Sandbox, Settings as a section of the window, an AppKit status item, no root by agents, no zsh as root, the submodule. One rule more: "never `.textSelection` on a secret".
@@ -1810,7 +1817,7 @@ The release has a check list: each "the README says" of this document is in the 
 
 ## 14. Tests
 ### 14.1 Rust unit tests (no root, no network)
-429 tests. The name of each test is a sentence that says what it proves.
+443 tests. The name of each test is a sentence that says what it proves.
 
 | Module | Tests |
 |---|---|
@@ -1843,7 +1850,7 @@ The release has a check list: each "the README says" of this document is in the 
 - **Random walk:** 8 walks of 400 steps with random requests, events and faults: only the user ends the wish, strict mode never opens the lock, and with the wish on the daemon ends one time in each boot at most.
 
 ### 14.3 Swift Testing (`OmbraKitTests`)
-257 tests.
+270 tests.
 - **Protocol:** `fixtures/ipc.json` in both directions. The DNS check of the app agrees with the one of the daemon. The account number is in no text of a message.
 - **Words:** `Wording`, `Notice`, `GateBar`, `InUseText` and `[MenuRow]` for all combinations of service, phase, lock, `oldFlows`, `online`, strict, `lan`, DNS mode and problem: each gives one row, the five honesty rules of §8.4 hold, and the menu rows are those of UI 5.2. Each code has a text and the buttons of UI 4.4, for Homebrew and for a package. The dialogs have their words. `AccountText`: 17 states, badge and menu row with fixed dates. `ServiceText` for `silent` and `serviceFault` with each lock value and both kinds of install. `LoginItemText`.
 - **Main menu:** its items and keys are those of UI 12.3 for off, connecting, connected and a gate page, and each item does its work. Command-Q and Command-W only close the window.
@@ -1959,12 +1966,32 @@ After the release of build 8, a review of the performance asked which queue make
 - No agent tested the call on a real `utun`, which needs root, or a number on a real link: T11.
 - Core patch P63: the send queue of §5.4 keeps at least 4 full-size packets, not 20 (PF-34), and the limit of the window by delay works from 0.5 Mbit/s (PF-35). The core has 1 new test for it.
 
+### 16.7 Four reviews before a production build, 2026-12-27
+The owner asked for a deep check of speed, stability, hardening and polish, with the labs of the Ombra repo. Four reviewers read the core, the daemon, the security parts and the app, and changed nothing. `docs/review/code-polish.md` has each finding and its state. The package of this state has the version 0.1.1 and `CFBundleVersion` 10. The owner ordered its release on the same day, before the "Must" tests, as for 0.1.0: the release notes say that these tests have no results.
+
+| Part | What changed |
+|---|---|
+| Daemon, privacy | The detailed log and its setting are only for the user who logged in (§5.11, §7.3). Before, a second macOS user could turn it on and read it |
+| Daemon, speed | A wish for this boot does not wait for the drive (§5.9). A late signature does not test the lock again (§5.7.5). A tunnel without room is looked at each 4 ms after 8 looks (§5.4) |
+| Daemon, stability | A reader that ends two times in 5 s waits for the tick (§5.3.5) |
+| App | 17 of 20 findings: the unreadable title of a clicked location, the band behind a title of Location, a connect control that moved when a notice came, words that follow the state, a time limit for the commands that the daemon answers at once, the last chosen place counts, Increase Contrast, VoiceOver labels of Location, a title for Help, a Copy button for each rescue command (§8.2, UI 0.3) |
+| Core, from `f6c742e` to `4209ff7` | P65: no probes at a wake after 20 minutes without a packet (PF-38). Q5: a loss probe is padded also without the MTU floor. P64: the limit of the window by delay stays on a link whose rate changes, behind the cargo feature `delay-cap-dips`, which is off (PF-36). Also the lab tools of the day before (T3, T4) |
+
+- Proofs: `scripts/test.zsh` passes its 23 checks with 443 Rust tests (3 of them do not run while the VPN of an installed Ombra is on) and 270 Swift tests. The pictures of `docs/screenshots` are new.
+- The core: the 314 tests of the quinn-proto copy, the tests of `bbr` and `liveness`, and the link lab. PF-36 has the comparison, and PF-37 has the first comparison of C2 on a real interface. C2 stays off.
+- No agent tested a change with root, a real `utun`, a real relay, a real sleep, a second macOS user, VoiceOver or Increase Contrast on a screen (§14.5). `docs/LIVE-TESTS.md` has a new part for each one in T4, T7, T11, T16 and T24.
+
 ## 17. Open for the owner
 
 | ID | Question | Default until an answer |
 |---|---|---|
 | First install | It needs the administrator password and the owner's account. It is the first root test: `docs/LIVE-TESTS.md`, about 20 minutes | The package waits in `build/` |
 | D6 | After T4: restart Wi-Fi for some seconds at a connect to end old connections? | No. The lock popover tells it |
+| P64 on or off | With the feature `delay-cap-dips` the ping during an upload is much shorter on a link whose rate changes, and the rate is 24 % lower on a link with much jitter (lab model, PF-36). T11 has the test on the real Wi-Fi | Off |
+| C2 | The LAN lab shows the CPU gain on a real interface, but not the fault that turned C2 off (PF-37). The far end needs a larger receive buffer and a new deploy with the key of the owner, then T11 | Off |
+| `oldFlows` | A reviewer read `net.necp.nexus_flow_count` = 4 on this Mac without an Ombra tunnel (HP-4). If the count is never 0, "Traffic is protected." never shows. T4 has the reads to record | No change: the value comes from the one sysctl (§2.3) |
+| The 100 ms before a network move | Each move waits for the debounce of §2.2. A call at the first key and one more after 100 ms would save about that time (DR-4) | No change |
+| More hardening entitlements | `hardened-heap`, `dyld-ro` and the enforced pointer arithmetic check, as Apple's own daemons have (HP-3). The test program of the daemon starts and passes 91 tests with them, ad-hoc signed. Not tested: the app, the daemon under launchd, the CPU cost | No change |
 
 ## 18. Open risks
 **Not proven, sorted by effect.** Only root, a real relay or a real window can prove these points. §6.17 has the behaviour, §14.4 the test, §15 the change of the design.
@@ -1975,7 +2002,7 @@ After the release of build 8, a review of the performance asked which queue make
 5. Local devices, AirDrop, virtual machines and other tunnels with the lock on (O-9, O-14). This is where a user of the official app would notice our lock first.
 6. The system DNS mode without a profile, and a profile against our service (O-13).
 7. Speed mode on macOS (O-15), IPv6 (O-16), the lists and the errors of the real service (O-18), and if the table of the core knows the companies of its relays and of its Speed endpoints (EX-203). An address that it does not know passes no rule.
-8. Window, Dock icon, status menu, notifications and Touch ID with a self-signed app (O-17, O-23), what VoiceOver says, and the memory of the app. The hard line below the first header of Location (T24), and an AppKit warning about its table in two early runs, have no known cause.
+8. Window, Dock icon, status menu, notifications and Touch ID with a self-signed app (O-17, O-23), what VoiceOver says, and the memory of the app. The hard line below the first header of Location had a cause: a plain list keeps the header of a section at the top and draws a band with a line behind it. The titles are rows now (`docs/review/code-polish.md`, UP-2), and T24 looks at the list while it moves. An AppKit warning about its table in two early runs has no known cause.
 9. launchd ends the full process group of the daemon. The start renames a config of another owner and deletes an access list on the real folder. Agents tested these two as a normal user.
 10. A user of a new guest session can have the same user ID as the one before, so this user would own its account (T16). The clipboard history of macOS can ignore the marks of a copied number (T28).
 

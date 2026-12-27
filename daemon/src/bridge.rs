@@ -41,8 +41,17 @@ const HEADER: usize = 4;
 const BATCH: usize = 100;
 /// How soon the reader looks again after a full tunnel. The timer of tokio has steps of 1 ms.
 const ROOM_CHECK: Duration = Duration::from_millis(1);
+/// The same after [`QUICK_CHECKS`] looks in a row without room. A tunnel can have no room for seconds, for example on a dead path or
+/// without a network, and 1000 wakeups each second would only use energy.
+///
+/// Room comes back as soon as one packet leaves the tunnel. A path that needs more than 8 ms for a full-size packet has less than
+/// about 1.3 Mbit/s. The send queue of the core keeps at least 4 of them (`quic_tuning.rs`, `MIN_SEND_QUEUE`), at this rate 33 ms of
+/// data, so it does not get empty in one long wait. A faster path gets the long wait only after a stop of its own.
+const SLOW_ROOM_CHECK: Duration = Duration::from_millis(4);
+const QUICK_CHECKS: u32 = 8;
 /// The data that waits in the socket of the device while the tunnel is full, as time at the rate of the tunnel (PF-34). The
-/// reader looks for room each 1 to 3 ms, so less than 2 ms gives it fewer packets than it can take.
+/// reader looks for room each 1 to 3 ms, so less than 2 ms gives it fewer packets than it can take. With the long wait the tunnel
+/// takes less than one packet in this time, and the limit is 1.
 const PENDING_TIME: Duration = Duration::from_millis(2);
 /// The shortest time that measures the rate of the tunnel. After 2 times of it without an end, a pause was in the period, and
 /// its rate is not that of the tunnel.
@@ -248,15 +257,15 @@ impl<T: Packets> Reader<T> {
     /// Each look takes the sender of now, and nothing of it stays here between two looks. So a tunnel that ends or changes ends
     /// the wait, and the wait never keeps a tunnel open.
     async fn room(&self) -> (usize, bool) {
-        let mut waited = false;
+        let mut looks = 0_u32;
         loop {
             let sender = lock(&self.bridge.sender).clone();
             match sender.map_or(usize::MAX, |sender| sender.room()) {
                 0 => {
-                    waited = true;
-                    sleep(ROOM_CHECK).await;
+                    looks = looks.saturating_add(1);
+                    sleep(if looks <= QUICK_CHECKS { ROOM_CHECK } else { SLOW_ROOM_CHECK }).await;
                 }
-                room => return (room, waited),
+                room => return (room, looks > 0),
             }
         }
     }
@@ -347,9 +356,10 @@ mod tests {
     const V6: Ipv6Addr = Ipv6Addr::new(0xfc00, 0xbbbb, 0xbbbb, 0xbb01, 0, 0, 0xc, 0x4c4d);
     const FOREIGN: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 7);
 
-    /// In place of the tunnel: it keeps the packets of each batch, and it has the room that a test sets. `None`: no limit.
+    /// In place of the tunnel: it keeps the packets of each batch, and it has the room that a test sets. `None`: no limit. The last
+    /// value has the time of each look for room.
     #[derive(Clone, Default)]
-    struct Batches(Arc<Mutex<Vec<Vec<Vec<u8>>>>>, Arc<Mutex<Option<usize>>>);
+    struct Batches(Arc<Mutex<Vec<Vec<Vec<u8>>>>>, Arc<Mutex<Option<usize>>>, Arc<Mutex<Vec<Instant>>>);
 
     impl Packets for Batches {
         fn send<'a>(&self, packets: impl Iterator<Item = &'a [u8]>) {
@@ -357,6 +367,7 @@ mod tests {
         }
 
         fn room(&self) -> usize {
+            lock(&self.2).push(Instant::now());
             lock(&self.1).unwrap_or(usize::MAX)
         }
     }
@@ -364,6 +375,11 @@ mod tests {
     impl Batches {
         fn set_room(&self, room: Option<usize>) {
             *lock(&self.1) = room;
+        }
+
+        /// The milliseconds between the looks for room, since the last call.
+        fn waits(&self) -> Vec<u128> {
+            std::mem::take(&mut *lock(&self.2)).windows(2).map(|looks| (looks[1] - looks[0]).as_millis()).collect()
         }
 
         fn sizes(&self) -> Vec<usize> {
@@ -517,6 +533,36 @@ mod tests {
         assert_eq!(tunnel.packets(), (0..50).map(|number| packet(V4, number)).collect::<Vec<_>>());
         assert!(tunnel.sizes().iter().all(|size| *size <= 3), "{:?}", tunnel.sizes());
         tun.detach();
+    }
+
+    /// One thread and a paused clock, so the time of each look is exact.
+    #[tokio::test(start_paused = true)]
+    async fn after_8_looks_without_room_the_reader_looks_each_4_ms_and_new_room_starts_the_short_waits_again() {
+        let (_bridge, mut tun, _events) = data_path();
+        let ((device, kernel), tunnel) = (pair(), Batches::default());
+        tunnel.set_room(Some(0));
+        tun.attach(device, V4, V6, &tunnel).unwrap();
+        for round in 0..2 {
+            arrives(&kernel, &packet(V4, round));
+            sleep(Duration::from_millis(1008)).await;
+            let waits = tunnel.waits();
+            assert_eq!(waits[..8], [1; 8]);
+            assert!(waits[8..].iter().all(|wait| *wait == 4) && (249..=251).contains(&waits[8..].len()), "{waits:?}");
+            assert_eq!(tunnel.packets().len(), usize::from(round), "the packet waits in the device");
+
+            // The reader finds the room in one long wait.
+            tunnel.set_room(Some(26));
+            sleep(SLOW_ROOM_CHECK).await;
+            assert_eq!(tunnel.packets().last(), Some(&packet(V4, round)));
+            tunnel.set_room(Some(0));
+            tunnel.waits();
+        }
+        // After a short time without room, it finds the room in one short wait.
+        arrives(&kernel, &packet(V4, 2));
+        sleep(ROOM_CHECK * 5).await;
+        tunnel.set_room(Some(26));
+        sleep(ROOM_CHECK).await;
+        assert_eq!(tunnel.packets(), [packet(V4, 0), packet(V4, 1), packet(V4, 2)]);
     }
 
     /// The limit after a period of 100 ms in which the tunnel took `packets`.

@@ -19,11 +19,16 @@ one window and a status menu (`Sources/`). Obscura does not make it and does not
 
 The build round wrote the full scope: daemon, app, package and texts (DESIGN §16). Four code reviews found 48 defects
 (`docs/review/code-*.md`), and all are fixed. `scripts/test.zsh` passes its 23 checks. While the VPN of an installed Ombra is on, it
-does not run three Rust tests that need a network that is not ours, and its line says so. The core is the submodule `core/` at `f6c742e`.
+does not run three Rust tests that need a network that is not ours, and its line says so. The core is the submodule `core/` at `4209ff7`.
 The core patch C1 (post-quantum relay handshake) is on in `daemon/Cargo.toml`; its owner test T13 is open. C2 (connected QUIC socket) is
 off, because the ping during an upload on Wi-Fi was worse with it (PF-32). The root probe is deleted (N11).
 Since build 9 (2026-12-26, not released) the reader sets the limit of waiting `utun` packets by the rate of a full tunnel, and the core
 has patch P63 for slow uplinks (PF-34, PF-35, DESIGN §16.6). The numbers are from the lab model: the owner test is in T11.
+Build 10 (2026-12-27, not released) has the changes of four more reviews (`docs/review/code-polish.md`, DESIGN §16.7): the detailed
+log is only for the user who logged in, a Connect does not wait for the drive, and 17 fixes of the app. The core at `4209ff7` has
+the patches P65 (no probes at a wake after a long sleep, PF-38), Q5 (padding of a loss probe) and P64 (the limit of the window on a
+link whose rate changes, PF-36). P64 is behind the cargo feature `delay-cap-dips` and off, as C2: it makes the ping during an upload
+much shorter on a link with dips, and costs rate on a link with much jitter. Do not turn it on before its owner test (T11).
 
 **First install: 2026-12-25, by the owner.** An agent looked at this Mac the same day, with calls that only read: the daemon ran
 under launchd without an exit, the tunnel had the default routes for IPv4 and IPv6, our DNS service was the primary service, and
@@ -32,7 +37,11 @@ yet. Until a named test passes, no text says that its part works. A release need
 for the owner: DESIGN §17.
 
 **First release: 0.1.0 (build 8), 2026-12-26.** The owner ordered it before the "Must" tests. The release notes and the README say that
-these tests have no results. The next release needs them.
+these tests have no results.
+
+**Second release: 0.1.1 (build 10), 2026-12-27.** The owner ordered it after the reviews of DESIGN §16.7, again before the "Must"
+tests, and its notes say so too. Only the owner runs `scripts/release.zsh`: it signs with the identity of the owner. The next release
+needs the "Must" tests.
 
 **The UI was made new on 2026-12-25** (E10, E11, UI part 0). The owner refused the first try of that day, so do not go back to
 a small window, a route in one line, or info buttons.
@@ -98,3 +107,18 @@ for each country with its cities below it. Do not go back to one row for each ci
 
 No script downloads a toolchain or a crate. If one is missing, a person runs `cargo fetch --locked` in `daemon/`. A new clone needs
 `git submodule update --init`.
+
+## How to measure a change
+
+A speed test is not evidence for a change of the speed, the ping or the CPU: the owner does not accept it. The tools are
+in the Ombra repo, of which `core/` is a submodule: `~/Documents/Github/android/Ombra`. Run them there. Its
+`docs/research/measure.md` has the method, the rules and the noise of each tool, and its `CLAUDE.md` has the short form.
+
+| What | Command in the Ombra repo | Who runs it |
+|---|---|---|
+| The client code of the core on the loopback interface, for each change of the core | `scripts/lab.zsh ab <git ref> 5 lab::bench::bench_padding` | Agents |
+| The same through a real interface, with the far end on the home server of the owner | Add `-r`. For a cargo feature of the core, for example C2 (PF-32): `LAB_FEATURES=connected-udp scripts/lab.zsh ab -r HEAD 5 lab::bench::bench_padding` | Agents |
+| The installed app through the real relay (T11) | `scripts/bench.zsh ab off on 5` | Only the owner |
+
+On a Mac the labs have the behaviour of Ombra Mac. They have no utun and no `pf`, so a lab result does not close a test of
+`docs/LIVE-TESTS.md`. Only a change with the word "clear" counts (5 or more rounds). Write numbers as estimates.

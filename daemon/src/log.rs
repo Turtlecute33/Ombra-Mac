@@ -257,6 +257,9 @@ impl Visit for Id {
     }
 }
 
+/// In place of the detailed log, for a user who must not read it (N14, N15). It starts as the part that `Files::read_log` adds.
+pub const NOT_YOURS: &str = "\ndetailed.log\nonly the user who logged in to the account can read it\n";
+
 /// The lines before the text of `Files::read_log` in the answer to the command `log`. It has no account number, address or place, and
 /// of the settings that can name one only if they have their default.
 pub fn head(state: &State) -> String {

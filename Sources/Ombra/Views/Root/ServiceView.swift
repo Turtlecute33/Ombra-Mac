@@ -86,7 +86,6 @@ struct ServiceView: View {
 
 /// The ways out of a locked Mac that need no internet (DESIGN §5.13), below `WaysOut.title`. Help shows them too.
 struct WaysOutView: View {
-    @Environment(Navigator.self) private var navigator
     /// Without a state of the service, the menu cannot disconnect.
     let hasMenu: Bool
 
@@ -96,10 +95,6 @@ struct WaysOutView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: WaysOut.terminal)
                 CommandText(text: WaysOut.command)
-                Button(Texts.copy, systemImage: "document.on.document") { navigator.actions.copy(WaysOut.command) }
-                    .glassButton()
-                    .help(Texts.Help.copyCommand)
-                    .accessibilityLabel(Texts.Help.copyCommand)
                 Text(verbatim: WaysOut.gone)
                 CommandText(text: WaysOut.flush)
             }
@@ -108,12 +103,22 @@ struct WaysOutView: View {
     }
 }
 
-/// A command for Terminal. The user can select it.
+/// A command for Terminal. The user can select it, and the button at its end copies it.
 private struct CommandText: View {
+    @Environment(Navigator.self) private var navigator
     let text: String
 
     var body: some View {
-        Text(verbatim: text).font(.callout.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .top, spacing: 8) {
+            Text(verbatim: text).font(.callout.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(Texts.copy, systemImage: "document.on.document") { navigator.actions.copy(text) }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.ombraTint)
+                .help(Texts.Help.copyCommand)
+                .accessibilityLabel(Texts.Help.copyCommand)
+        }
     }
 }
 

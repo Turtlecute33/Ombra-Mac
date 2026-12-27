@@ -55,7 +55,7 @@ Before: disconnect and quit the official Obscura app, and turn off its on-demand
 
    ```zsh
    SIGNED=0 scripts/build.zsh                           # prints the SHA-256 of the package
-   scripts/install.zsh build/Ombra-0.1.0.pkg "$(shasum -a 256 build/Ombra-0.1.0.pkg | cut -d' ' -f1)"
+   scripts/install.zsh build/Ombra-0.1.1.pkg "$(shasum -a 256 build/Ombra-0.1.1.pkg | cut -d' ' -f1)"
    open -a Ombra
    ```
 
@@ -152,6 +152,10 @@ Do the test again with iCloud Private Relay on (System Settings > your name > iC
 Pass: "Traffic is protected." never shows while an old flow runs. Record the rate of each client on `en0` after 30 s, and if the
 count goes to 0.
 
+Also read the count three times on a quiet Mac with the VPN off, and one minute after a connect with all apps closed. A reviewer
+read 4 on this Mac without an Ombra tunnel (`docs/review/code-polish.md`, HP-4). If the count is never 0, the second line of
+Connection never says "Traffic is protected.", and the count needs a base value from before the connect (DESIGN §6.11, D6).
+
 ### T5: a crash and a stop of the service (Must)
 
 Start a download (`curl -o /dev/null <URL of a large file>`). Open `ssh` to a local host in a second window. Capture at the router.
@@ -203,6 +207,12 @@ sudo pfctl -a $ANCHOR -s labels | awk '$1 == "ombra-loop" { print "loop packets:
 
 Pass: the tunnel is back in seconds, the exit address stays with Stealth as a rule (look with "Check my Connection"), no leak at the
 router, `ombra-loop` stays 0. In the 30 s the leak lock line stays "Leak lock on".
+
+For the sleep of step 2 (core patch P65, PF-38), with `ping 1.1.1.1` in a terminal before the sleep: record the time from the open
+lid to the first answer, after 10 minutes of sleep and after more than 20 minutes. After more than 20 minutes without a wake, the
+detailed log must have the line `Gd4mWq8Z` at the wake, and the connect must start in the same second. After 10 minutes the
+tunnel must come back with no new connect, if the relay still has it. If the line `Gd4mWq8Z` comes and the old tunnel would still
+work (a ping from another device shows the same exit address a moment before), record it: then the limit is too short.
 
 ### T8: a new Wi-Fi while connected (Record)
 
@@ -259,6 +269,19 @@ Measure the wakeups connected and disconnected. Also copy a large file to a file
 Before core patch C2 (the connected QUIC socket) goes on again (PF-32): 5 full uploads in turn on Wi-Fi, with the feature
 `"connected-udp"` in `daemon/Cargo.toml` and without it. Record the speed, the CPU time for 1 GB, the ping during the upload, and the
 numbers `flow control` and `early` of `netstat -qq -I en0`.
+The LAN lab of the Ombra repo makes this comparison first, without the real relay and with the home server as the far end:
+`LAB_REPEATS=1 LAB_FEATURES=connected-udp scripts/lab.zsh ab -r HEAD 5 lab::bench::bench_padding` there (`docs/research/measure.md`
+of that repo). It has no utun and no `pf`, so it does not replace the test with the app.
+Its first result (2026-12-27, PF-37): at the fixed rates the client needs 21 to 43 % less CPU with the connected socket, and the ping
+during a full upload is the same. But in that run the counters `flow control` and `early` of `netstat -qq -I en0` did not change:
+the far end was the limit, not the queue of the Mac. So the question of PF-32 is still open, and this test with the app decides.
+
+The limit of the window on a link whose rate changes (core patch P64, PF-36). It is off. For this test, build one package with
+`"delay-cap-dips"` in the features of the core in `daemon/Cargo.toml` and one without it. Then 60 s of upload on Wi-Fi with
+`ping -i 0.2 -c 300 1.1.1.1` beside it, 5 runs for each package in turn (`scripts/bench.zsh ab` of the Ombra repo does it). Record the
+speed and the ping p50 and p95 during the upload. The lab model gives 30 ms in place of 41 to 48 ms on a link of 300 Mbit/s with
+dips, with the same rate, and 24 % less rate on a link with a random delay of up to 30 ms. So do the same on the worst link that you
+use, for example a phone as the modem. The feature can go on only if no link loses rate.
 
 The line behind the queues of the kernel (PF-34, PF-35): on an uplink of 50 Mbit/s or less (a phone as the modem, or a limit in the
 router), 60 s of upload with `ping -i 0.2 -c 300 1.1.1.1` beside it, 5 runs. Record the speed and the ping p50 and p95, idle and during
@@ -268,6 +291,10 @@ uplink, compare 16 and 64 as `MAX_PENDING` in `daemon/src/sys/utun.rs`: speed, C
 Against the official app: the same city, the same time, 5 or more runs in turn, one app connected at a time. Record download, upload,
 ping under load, and the CPU time of `ombrad` against the official extension for 1 GB. Before each run of the official app, choose
 "Quit and Disconnect" in Ombra and check that `sudo pfctl -a $ANCHOR -s rules` shows no rule.
+
+After a crash of the service (HP-2): with "Share Mac Analytics" off, end the service one time with `sudo kill -ABRT $pid` while
+logged in, and search the new report in `/Library/Logs/DiagnosticReports` for the 20 digits of the account number
+(`sudo grep -c "$NUMBER" <file>`, with the number typed and not in the history of the shell). Record 0 or not 0.
 
 Pass: numbers. No speed text goes into the README before this comparison.
 
@@ -327,7 +354,7 @@ The second package needs a higher `CFBundleVersion` in `Resources/Info.plist`. D
 
    ```zsh
    sudo mkdir /Applications/Ombra.localized
-   scripts/install.zsh build/Ombra-0.1.0.pkg "$(shasum -a 256 build/Ombra-0.1.0.pkg | cut -d' ' -f1)"     # the install must fail
+   scripts/install.zsh build/Ombra-0.1.1.pkg "$(shasum -a 256 build/Ombra-0.1.1.pkg | cut -d' ' -f1)"     # the install must fail
    sudo rmdir /Applications/Ombra.localized
    ```
 
@@ -352,6 +379,9 @@ same user ID. Record if the new guest sees the number.
 
 Pass: the copies are refused. The VPN stays, and the user at the screen can stop it. The other users see no number, no payment page
 and no "Delete Account".
+
+With "Keep detailed logs" on (HP-1): as the second user, the switch in Help is off with its reason, "Save Diagnostics…" has no check
+box, and the saved file has no address and no place.
 
 ### T17: the DNS keys come back (Must)
 
@@ -466,7 +496,9 @@ Pass: it works with the exit address. If not: the README says it. If it shows th
 7. Look at the icon and the menu.
 8. Close the window, then "Save Diagnostics…" from the menu.
 9. Open and close "Advanced" (Settings) and "Speed test tips" (Help): with a click, with the keyboard and with VoiceOver.
-10. Look at the section Location: is there a hard line below the first header, also before you scroll? Only record it.
+10. Look at the section Location: is there a hard line or a band behind a title, before you scroll, while the list moves, and in a
+    search? Since build 10 the titles are rows of the list, so there must be none. Use the arrow keys from the first row to the last
+    one: the selection must go over each title to the next place. Click a place in light mode: its name must stay dark.
 11. Change the size and the place of the window. Choose "Quit and Disconnect", then open Ombra again.
 12. The layout of UI part 0, which no agent could run with the service:
     - Open the window after the first install of this package: it has the first size (920 x 700), not the size of an older
@@ -520,7 +552,7 @@ Use the signed app. The owner makes the identity one time and keeps a backup of 
 ```zsh
 scripts/make-signing-identity.zsh
 SIGNED=1 scripts/build.zsh
-scripts/install.zsh build/Ombra-0.1.0.pkg "$(shasum -a 256 build/Ombra-0.1.0.pkg | cut -d' ' -f1)"
+scripts/install.zsh build/Ombra-0.1.1.pkg "$(shasum -a 256 build/Ombra-0.1.1.pkg | cut -d' ' -f1)"
 ```
 
 1. Account: "Show", "Copy", "Manage Payments". Cancel one prompt. Show the number, then click another app.

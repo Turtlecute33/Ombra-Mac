@@ -80,8 +80,8 @@ pub enum Event<T> {
     /// this is no fault.
     Config(OsNetworkConfig, T, oneshot::Sender<Result<(), ()>>),
     /// The reader of the current device ended by itself, for example after an error of the device. From the tokio worker.
-    /// `Control` does Replace with the last config (DESIGN §5.3.5, CI-3). It can be in the queue from before a `Link::detach`, so
-    /// it can be old: `reconcile` with the same `Want` is then only Keep.
+    /// `Control` does Replace with the last config (DESIGN §5.3.5, CI-3), but not two times in 5 s: then the next tick does it. It can
+    /// be in the queue from before a `Link::detach`, so it can be old: the present device then has a reader, and nothing happens.
     ReaderEnded,
     /// The network of the Mac, at each notification of the dynamic store after its debounce, also with the same value. From
     /// `monitor::watch`, on the events queue. Each one is also the reason to look at our DNS keys and at the other tunnels
@@ -99,8 +99,9 @@ pub type Events = mpsc::UnboundedSender<Event<QuicWgConnPacketSender>>;
 /// one snapshot, in the callback. The default is a Mac without a network.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Look {
-    /// The best physical network, from `monitor::choose`. `None`: offline. If it is different from the last one, `Control` calls
-    /// `Machine::set_interface` and then `Machine::check`, and tells the core. It holds the network key: never log it.
+    /// The best physical network, from `monitor::choose`. `None`: offline. If it is different from the last one, `Control` tells the
+    /// core, and calls `Machine::set_interface` and then `Machine::check`. A signature that comes after the address is no other
+    /// network, and the test results of the lock stay. It holds the network key: never log it.
     pub phys: Option<Phys>,
     /// Another VPN is the primary service, from `monitor::other_vpn`.
     pub other_vpn: bool,
@@ -180,6 +181,9 @@ pub struct Control<S: System, L: Link, C> {
     /// Since when our DNS service is there and not the primary one.
     dns_since: Option<Instant>,
 
+    /// The last Replace after `Event::ReaderEnded`.
+    reader_ended: Option<Instant>,
+
     /// The user of the last request, the one of the account (N14), and the one of the last login request.
     user: Option<libc::uid_t>,
     login_user: Option<libc::uid_t>,
@@ -258,6 +262,7 @@ impl<S: System, L: Link<Sender: Clone>, C: Core<Sender = L::Sender>> Control<S, 
             look,
             generation: Generation::default(),
             dns_since: None,
+            reader_ended: None,
             user: None,
             login_user: None,
             login_by: None,
@@ -314,13 +319,23 @@ impl<S: System, L: Link<Sender: Clone>, C: Core<Sender = L::Sender>> Control<S, 
             if view.logged_in {
                 self.login_user = self.files.as_ref().and_then(Files::login_user);
             } else {
+                // The core lost its account without a log out. Each user can read the detailed log again (`may_use_details`), so the
+                // lines of that account go first, and the log starts again in a new file.
+                if self.files.as_ref().and_then(Files::login_user).is_some() {
+                    let on = self.settings.detailed_log;
+                    let _ = self.write(|files| keep_details(files, self.log, false).and_then(|()| keep_details(files, self.log, on)));
+                }
                 let _ = self.write(|files| files.set_login_user(None));
             }
             // The tunnel goes to the same place as before the start (DESIGN §5.3.3).
             (self.exit, self.logged_in, self.lists) = (view.exit, view.logged_in, core.lists());
             self.push_settings(&core);
+        } else {
+            // Recovery mode: the detailed log still belongs to this user.
+            self.login_user = self.files.as_ref().and_then(Files::login_user);
         }
         self.new_network();
+        self.machine.set_interface(self.index());
         if self.on {
             let _ = self.machine.check();
             // One more check soon: at a boot, macOS can load `/etc/pf.conf` in this time (DESIGN §6.2).
@@ -338,13 +353,19 @@ impl<S: System, L: Link<Sender: Clone>, C: Core<Sender = L::Sender>> Control<S, 
                 let _ = reply.send(if self.on { self.apply(config, sender) } else { Err(()) });
             }
             (Event::ReaderEnded, _) => {
-                let _ = self.machine.reconcile(&self.want());
+                // If each new device ends at once, this would never stop: a device, its rules, its routes, the next end. The tick repairs
+                // a tunnel without a device too (`repair_tunnel`), and the first lines of the fault stay in the log.
+                let is_soon = self.reader_ended.is_some_and(|at| at.elapsed() < TICK);
+                if self.on && !self.machine.status().device && !is_soon {
+                    self.reader_ended = Some(Instant::now());
+                    let _ = self.machine.reconcile(&self.want());
+                }
             }
             (Event::Network(look), _) => {
                 let is_new = look.phys != self.look.phys;
                 self.look = look;
-                if is_new {
-                    self.new_network();
+                if is_new && self.new_network() {
+                    self.machine.set_interface(self.index());
                     self.check_soon();
                 }
                 let _ = self.machine.check_dns();
@@ -395,7 +416,11 @@ impl<S: System, L: Link<Sender: Clone>, C: Core<Sender = L::Sender>> Control<S, 
                 return Ok(Reply::hello(self.state(), exits, relays));
             }
             (Request::Log { detailed }, _) => {
-                let saved = self.files.as_ref().map(|files| files.read_log(detailed)).unwrap_or_default();
+                let is_open = self.may_use_details();
+                let mut saved = self.files.as_ref().map(|files| files.read_log(detailed && is_open)).unwrap_or_default();
+                if detailed && !is_open {
+                    saved += log::NOT_YOURS;
+                }
                 return Ok(Reply::Log { text: log::head(&self.state()) + &self.log.unsaved() + &saved });
             }
             (Request::Disconnect {}, _) => self.disconnect()?,
@@ -548,6 +573,9 @@ impl<S: System, L: Link<Sender: Clone>, C: Core<Sender = L::Sender>> Control<S, 
     fn set(&mut self, core: &C, change: &Change) -> Result<(), Code> {
         let (exits, relays) = core.lists();
         let new = self.settings.with(change, &exits, &relays)?;
+        if new.detailed_log != self.settings.detailed_log && !self.may_use_details() {
+            return Err(Code::Other);
+        }
         let must_prove = self.on && new.strict && !self.settings.strict;
         let stored = if must_prove && !self.lock_is_proven(true, new.lan) { Err(Code::LockFailed) } else { self.save(&new) };
         if stored.is_err() && must_prove {
@@ -603,6 +631,14 @@ impl<S: System, L: Link<Sender: Clone>, C: Core<Sender = L::Sender>> Control<S, 
 
     fn is_owner(&self) -> bool {
         self.login_user.is_some() && self.login_user == self.user
+    }
+
+    /// `detailed.log` has the exits, relays and DNS servers of the user who logged in. So only this user reads it and changes its
+    /// setting (N14, N15). While nobody owns an account and none is logged in, each user can: the page Log In can need it. In recovery
+    /// mode nobody can ask the core, and `login-user` decides.
+    fn may_use_details(&self) -> bool {
+        let logged_in = self.core.as_ref().is_some_and(|core| core.view().logged_in);
+        self.is_owner() || (self.login_user.is_none() && !logged_in)
     }
 
     /// `login` and `createAccount`. A login over an account would stop the tunnel and forget the account (PI-9). First the user of an old
@@ -795,19 +831,25 @@ impl<S: System, L: Link<Sender: Clone>, C: Core<Sender = L::Sender>> Control<S, 
         }
     }
 
-    /// The new best network, or none. The caller also does a check.
-    fn new_network(&mut self) {
+    /// The index of the best network, for the tests of the lock.
+    fn index(&self) -> Option<u32> {
+        self.look.phys.as_ref().map(|phys| phys.index)
+    }
+
+    /// Tells the core the new best network, or none. False: for the core it is the network of before, because only its signature came,
+    /// some 100 ms after the address (DESIGN §5.8). Else the results of the lock do not count any more, and the caller also does a check.
+    fn new_network(&mut self) -> bool {
         let phys = self.look.phys.as_ref();
         let network_handle = self.generation.update(phys);
         // An index that is no `PositiveU31` does not exist on macOS.
         let interface = phys.and_then(|Phys { name, index, .. }| {
             Some(NetworkInterface { name: name.clone(), index: (*index).try_into().ok()?, network_handle, mtu_hint: None })
         });
-        self.network.send_replace(interface);
-        self.machine.set_interface(phys.map(|phys| phys.index));
+        let is_other = self.network.send_replace(interface.clone()) != interface;
         if self.missed && phys.is_some() {
             self.account_at = Instant::now();
         }
+        is_other
     }
 
     fn check_soon(&mut self) {
@@ -2339,6 +2381,34 @@ mod tests {
         }
     }
 
+    /// At a Wi-Fi join, macOS stores the signature some 100 ms after the address (DESIGN §5.8).
+    #[test]
+    fn a_signature_that_comes_after_the_address_does_not_test_the_lock_again() {
+        for strict in MODES {
+            script(async {
+                let mut mac = Mac::in_mode(strict).await;
+                mac.connect().await;
+                let address = Phys { key: Key::fake(2).without_signature(), ..phys(2) };
+                mac.look(|look| look.phys = Some(address)).await;
+                assert_eq!((mac.count(is_probe), mac.words()), (2, (Phase::Connected, None, Lock::Ok)));
+                let interface = mac.network.borrow().clone();
+                assert_eq!(interface.as_ref().unwrap().network_handle, 2);
+
+                mac.forget();
+                // From here on, a new test has no result. So the lock is `ok` only with the result from before.
+                mac.fake.model().probe = Some(Probe::NoResult);
+                mac.look(|look| look.phys = Some(phys(2))).await;
+                assert_eq!((mac.count(is_probe), mac.words()), (0, (Phase::Connected, None, Lock::Ok)));
+                assert_eq!(mac.fake.take_calls().len(), 1, "only the look at the DNS keys, as for the same network");
+                assert_eq!(*mac.network.borrow(), interface);
+
+                // Another signature is another network.
+                mac.look(|look| look.phys = Some(phys(3))).await;
+                assert_eq!((mac.count(is_probe), mac.words()), (2, (Phase::Connected, None, Lock::Off)));
+            });
+        }
+    }
+
     #[test]
     fn a_hundred_fast_network_changes_give_one_check_and_a_disconnect_does_not_wait_for_them() {
         for strict in MODES {
@@ -2419,6 +2489,7 @@ mod tests {
                 mac.settle().await;
                 assert_eq!(mac.count(is_open), 1);
 
+                mac.seconds(5).await;
                 mac.fake.fail(is_open, 3);
                 end(&mac);
                 mac.settle().await;
@@ -2430,6 +2501,47 @@ mod tests {
                 assert_eq!((mac.words(), mac.fake.model().sender), ((Phase::Connected, None, Lock::Ok), Some(1)));
                 // The core is connected all the time, so its wait does not matter.
                 assert_eq!(mac.core_calls(), []);
+            });
+        }
+    }
+
+    /// Else a device that always gives an error would never let the loop rest, and its lines would push the first ones out of the log.
+    #[test]
+    fn a_second_end_of_the_reader_in_5_seconds_waits_for_the_tick() {
+        for strict in MODES {
+            script(async {
+                let mut mac = Mac::in_mode(strict).await;
+                mac.connect().await;
+                let end = |mac: &Mac| {
+                    mac.fake.model().reader = false;
+                    mac.send(Event::ReaderEnded);
+                };
+                end(&mac);
+                mac.settle().await;
+                assert_eq!((mac.count(is_open), mac.words()), (1, (Phase::Connected, None, Lock::Ok)));
+                mac.wait(Duration::from_millis(500)).await;
+                end(&mac);
+                mac.settle().await;
+                assert_eq!((mac.count(is_open), mac.words()), (1, (Phase::Connecting, Some(Code::SetupFailed), Lock::Ok)));
+                // The old device is still open, and its routes too.
+                assert!(mac.fake.model().is_closed() && mac.fake.model().device.is_some());
+                mac.wait(Duration::from_millis(3500)).await;
+                assert_eq!(mac.count(is_open), 1);
+                mac.seconds(1).await;
+                assert_eq!((mac.count(is_open), mac.words()), (2, (Phase::Connected, None, Lock::Ok)));
+
+                // Each new device ends at once, for one minute.
+                mac.forget();
+                for _ in 0..600 {
+                    if mac.fake.model().reader {
+                        end(&mac);
+                    }
+                    mac.wait(Duration::from_millis(100)).await;
+                }
+                let opened = mac.count(is_open);
+                assert!((12..=24).contains(&opened), "{opened}: one at each tick, and one more at most");
+                mac.seconds(5).await;
+                assert_eq!((mac.words(), mac.wanted()), ((Phase::Connected, None, Lock::Ok), Some(false)));
             });
         }
     }
@@ -2941,6 +3053,138 @@ mod tests {
             mac.core.borrow_mut().view.logged_in = false;
             mac.finish(mac.started(any)[0], Ok(Outcome::Done)).await;
             assert!(!file.exists() && !mac.stored().detailed_log);
+        });
+    }
+
+    /// Not a real address.
+    const DETAIL: &str = "relay 198.51.100.7\n";
+
+    fn details(on: bool) -> Value {
+        json!({"cmd": "set", "detailedLog": on})
+    }
+
+    /// Puts a line into both logs, and gives the answer to `log` for this user.
+    async fn read_logs(mac: &Mac, user: libc::uid_t) -> String {
+        fs::write(mac.temp.file("ombrad.log"), "plain line\n").unwrap();
+        fs::write(mac.temp.file("detailed.log"), DETAIL).unwrap();
+        let Reply::Log { text } = mac.ask_as(user, json!({"cmd": "log", "detailed": true})).await else { panic!() };
+        assert!(text.starts_with("ombrad ") && text.contains("plain line\n"), "{text}");
+        text
+    }
+
+    async fn assert_reads(mac: &Mac, user: libc::uid_t) {
+        let text = read_logs(mac, user).await;
+        assert!(text.contains(DETAIL) && !text.contains(log::NOT_YOURS), "{user}: {text}");
+    }
+
+    /// The plain log and one line that tells the reason, so that the diagnostics can still be saved.
+    async fn assert_does_not_read(mac: &Mac, user: libc::uid_t) {
+        let text = read_logs(mac, user).await;
+        assert!(text.ends_with(log::NOT_YOURS) && !text.contains(DETAIL), "{user}: {text}");
+        let Reply::Log { text } = mac.ask_as(user, json!({"cmd": "log", "detailed": false})).await else { panic!() };
+        assert!(!text.contains(log::NOT_YOURS), "nobody asked for it");
+    }
+
+    /// The detailed log has the places, relays and DNS servers of the user who logged in (N14, N15).
+    #[test]
+    fn another_user_gets_no_line_of_the_detailed_log_and_cannot_turn_it_on_or_off() {
+        script(async {
+            let mut mac = Mac::in_mode(false).await;
+            mac.connect().await;
+            let file = mac.temp.file("detailed.log");
+            assert_eq!(mac.ask_as(OTHER_USER, details(true)).await, error(Code::Other));
+            assert!(!file.exists() && !mac.stored().detailed_log);
+            assert_eq!(mac.ask(details(true)).await, DONE);
+            assert_does_not_read(&mac, OTHER_USER).await;
+            assert_reads(&mac, USER).await;
+
+            // The refusal changes no other field, and strict mode does not try its lock.
+            mac.forget();
+            let before = mac.stored();
+            let all = json!({"cmd": "set", "detailedLog": false, "strict": true, "padding": false, "killSwitch": true});
+            for request in [details(false), all] {
+                assert_eq!(mac.ask_as(OTHER_USER, request).await, error(Code::Other));
+            }
+            assert_eq!((mac.core_calls(), mac.fake.take_calls()), (vec![], vec![]));
+            assert_eq!((mac.stored(), mac.wanted(), &mac.state().settings), (before.clone(), Some(false), &before));
+            assert!(before.detailed_log && file.exists());
+
+            // All else works for this user, also with the value that the setting has.
+            assert_eq!(mac.ask_as(OTHER_USER, json!({"cmd": "set", "detailedLog": true, "padding": false})).await, DONE);
+            assert_eq!(mac.stored(), Settings { padding: false, ..before });
+            assert_eq!(mac.ask(details(false)).await, DONE);
+            assert!(!file.exists() && !mac.stored().detailed_log);
+        });
+    }
+
+    /// The first install and the page Log In can need the detailed log. An account without an owner is as one of another user.
+    #[test]
+    fn without_a_login_each_user_can_use_the_detailed_log_and_then_only_the_user_who_logs_in() {
+        script(async {
+            let mac = logged_out().await;
+            for user in [USER, OTHER_USER] {
+                assert_eq!(mac.ask_as(user, details(true)).await, DONE);
+                assert_reads(&mac, user).await;
+                assert_eq!(mac.ask_as(user, details(false)).await, DONE);
+            }
+            assert_eq!(mac.ask_as(OTHER_USER, details(true)).await, DONE);
+            mac.request(json!({"cmd": "login", "account": NUMBER}));
+            mac.settle().await;
+            mac.core.borrow_mut().view.logged_in = true;
+            mac.finish(1, Ok(Outcome::Done)).await;
+            assert_does_not_read(&mac, OTHER_USER).await;
+            assert_eq!(mac.ask_as(OTHER_USER, details(false)).await, error(Code::Other));
+            assert_reads(&mac, USER).await;
+
+            fs::remove_file(mac.temp.file("login-user")).unwrap();
+            let mac = new_start(mac).await;
+            for user in [USER, OTHER_USER] {
+                assert_does_not_read(&mac, user).await;
+                assert_eq!(mac.ask_as(user, details(false)).await, error(Code::Other));
+            }
+        });
+    }
+
+    /// The core can lose its account without a log out, for example with a config that the start refused (N22). Then each user can
+    /// read the detailed log again, so the lines of that account must be gone before.
+    #[test]
+    fn a_start_without_the_account_of_before_deletes_its_detailed_lines() {
+        script(async {
+            let mac = Mac::in_mode(false).await;
+            assert_eq!(mac.ask(details(true)).await, DONE);
+            fs::write(mac.temp.file("detailed.log"), DETAIL).unwrap();
+            mac.core.borrow_mut().view.logged_in = false;
+            let mac = mac.crash().await;
+            assert!(!mac.temp.file("login-user").exists());
+            let Reply::Log { text } = mac.ask_as(OTHER_USER, json!({"cmd": "log", "detailed": true})).await else { panic!() };
+            assert!(!text.contains(DETAIL) && !text.contains(log::NOT_YOURS), "{text}");
+            assert!(mac.stored().detailed_log && mac.temp.file("detailed.log").exists(), "the log goes on in a new file");
+
+            // With an account, the lines stay over a start.
+            let mac = Mac::in_mode(false).await;
+            assert_eq!(mac.ask(details(true)).await, DONE);
+            fs::write(mac.temp.file("detailed.log"), DETAIL).unwrap();
+            let mac = mac.crash().await;
+            assert_reads(&mac, USER).await;
+        });
+    }
+
+    /// DESIGN §5.2.1: there is no core to ask for the account, so the file of its user decides.
+    #[test]
+    fn in_recovery_mode_the_stored_user_decides_who_reads_the_detailed_log() {
+        script(async {
+            let mac = Mac::in_mode(false).await;
+            assert_eq!(mac.ask(details(true)).await, DONE);
+            let mac = mac.crash().await.crash().await;
+            assert_eq!(mac.state().problem, Some(Code::ServiceFault));
+            assert_does_not_read(&mac, OTHER_USER).await;
+            assert_reads(&mac, USER).await;
+
+            fs::remove_file(mac.temp.file("login-user")).unwrap();
+            let mac = mac.crash().await;
+            assert_eq!(mac.state().problem, Some(Code::ServiceFault));
+            assert_reads(&mac, OTHER_USER).await;
+            assert_eq!(mac.ask(details(false)).await, error(Code::ServiceFault));
         });
     }
 

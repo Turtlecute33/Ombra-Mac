@@ -42,6 +42,9 @@ public final class AppModel {
     private var waiting: [UUID: Request] = [:]
     /// The place of an own `connect` while connected, until it works.
     private var change: Place?
+    /// Another place that the user chose while an own `connect` or `disconnect` waited. It goes out after that command: the
+    /// last choice counts, and it is not a double click.
+    private var next: Place?
     /// The waits that ended, while their condition is still true.
     private var over: Set<Wait> = []
     /// `connect` or `disconnect` has no answer for 15 s.
@@ -93,7 +96,7 @@ public final class AppModel {
     /// The place of the running connect or tunnel. An own `connect` counts at once, before the state has it.
     public var target: Place? {
         guard let connect = waiting.values.first(where: { $0.cmd == .connect }) else { return state?.target }
-        return connect.fields.exit ?? state?.target ?? state?.last
+        return next ?? connect.fields.exit ?? state?.target ?? state?.last
     }
 
     // MARK: Results of the kit
@@ -250,7 +253,12 @@ public final class AppModel {
 
     /// Nil: the last used choice. `pending` has its new value when this function returns, so a double click is one command.
     public func connect(_ exit: Place? = nil) {
-        guard isFree(.connect) else { return }
+        guard isFree(.connect) else {
+            // A click on another place while the first `connect` waits. Without this, the row of the click had the mark of the
+            // choice, and the VPN went to the first place.
+            if pending == .connect, let exit, exit != target { next = exit }
+            return
+        }
         // The daemon takes the last used choice as it is, and the hosting rules can refuse it.
         let exit = exit ?? (state?.phase == .off && last != state?.last ? last : nil)
         if state?.phase == .connected || isChanging, let exit, exit != state?.target { change = exit }
@@ -259,10 +267,15 @@ public final class AppModel {
             let reply = await reply(to: .connect(exit))
             // The old place stays, and so do its words.
             if reply?.error != nil { change = nil }
+            if let place = next {
+                next = nil
+                connect(place)
+            }
         }
     }
 
     public func disconnect() {
+        next = nil
         Task.immediate { await reply(to: .disconnect) }
     }
 
@@ -401,10 +414,10 @@ public final class AppModel {
         let isMain = request.cmd == .connect || request.cmd == .disconnect
         // The daemon can hang. The command stays: another one would wait for the same daemon (AP-11).
         let limit = isMain ? Task {
-            try? await sleep(.seconds(15))
+            try? await sleep(Self.answerLimit)
             if !Task.isCancelled { isStuck = true }
         } : nil
-        let reply = await client.send(request)
+        let reply = await answer(to: request)
         limit?.cancel()
         // After a loss, an old answer says nothing about the new session.
         guard waiting[id] != nil else { return nil }
@@ -426,6 +439,32 @@ public final class AppModel {
         return waiting.removeValue(forKey: id) == nil ? nil : reply
     }
 
+    /// The longest wait for an answer that the daemon gives at once.
+    private static let answerLimit = Duration.seconds(15)
+
+    /// The answer of the daemon. A command that the daemon answers at once has no answer after `answerLimit` if the daemon
+    /// hangs: nil then, as for a lost session, so that its control shows an error and works again. Without this, a switch of
+    /// Settings stayed at a value that the daemon never took, and "Save Diagnostics…" did nothing for ever. `connect` and
+    /// `disconnect` wait (`isStuck`), and a command that asks the service has the limit of the daemon (65 s).
+    private func answer(to request: Request) async -> DaemonMessage? {
+        guard [.set, .pin, .log, .accountNumber, .rotateKey, .endNewAccount].contains(request.cmd) else {
+            return await client.send(request)
+        }
+        let (answers, answer) = AsyncStream.makeStream(of: DaemonMessage?.self)
+        let send = Task {
+            answer.yield(await client.send(request))
+            answer.finish()
+        }
+        let limit = Task {
+            try? await sleep(Self.answerLimit)
+            if !Task.isCancelled { answer.yield(nil) }
+            answer.finish()
+        }
+        defer { send.cancel(); limit.cancel() }
+        for await reply in answers { return reply }
+        return nil
+    }
+
     private func agrees(with request: Request) -> Bool {
         guard request.cmd == .connect else { return state?.phase == .off }
         return state?.phase != .off && (request.fields.exit == nil || request.fields.exit == state?.target)
@@ -443,7 +482,7 @@ public final class AppModel {
             if let state = message.state { show(state) }
         case .lost:
             service = .checking
-            (state, version, connectError, change, dismissed) = (nil, nil, nil, nil, nil)
+            (state, version, connectError, change, next, dismissed) = (nil, nil, nil, nil, nil, nil)
             (exits, relays, waiting, isStuck, isSigningIn) = ([], [], [:], false, false)
             Wait.allCases.forEach { measure($0, while: false) }
             watchTraffic()

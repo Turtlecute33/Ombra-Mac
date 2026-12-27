@@ -25,7 +25,7 @@ It has two parts:
 - `ombrad`, a root service in Rust. It runs the Ombra core, the tunnel, DNS and the leak lock.
 - A SwiftUI app with one window and a menu bar icon. The app has no network code.
 
-**Status:** version 0.1.0. The first install on a real Mac was on 2026-12-25. The tests with root, a real relay and a real network,
+**Status:** version 0.1.1. The first install on a real Mac was on 2026-12-25. The tests with root, a real relay and a real network,
 T1 to T29, are in [docs/LIVE-TESTS.md](docs/LIVE-TESTS.md). Their results are not recorded yet.
 
 ## Features
@@ -117,8 +117,8 @@ brew install turtlecute33/tap/ombra
 With the package from [Releases](https://github.com/Turtlecute33/Ombra-Mac/releases):
 
 ```zsh
-shasum -a 256 Ombra-0.1.0.pkg                   # must agree with SHA256SUMS of the release
-sudo installer -pkg Ombra-0.1.0.pkg -target /
+shasum -a 256 Ombra-0.1.1.pkg                   # must agree with SHA256SUMS of the release
+sudo installer -pkg Ombra-0.1.1.pkg -target /
 ```
 
 A double click does not work: the package is not signed, and Finder blocks it. From a clone of this repo,
@@ -181,8 +181,8 @@ In default mode, a restart alone is sufficient. After `--cleanup`, `pf` can stay
 ## More than one Mac or user
 
 - On a new Mac (after Migration Assistant or a restore), log out, then log in again. This makes a new device key.
-- With more than one user on a Mac, only the user who logged in can see the account number or delete the account. Each user at the
-  screen can disconnect and log out.
+- With more than one user on a Mac, only the user who logged in can see the account number, delete the account or use the detailed
+  log. Each user at the screen can disconnect and log out.
 - Ombra and the official app on one Mac use two of the five device slots of the account.
 
 ## Privacy
@@ -214,8 +214,8 @@ In default mode, a restart alone is sufficient. After `--cleanup`, `pf` can stay
   `/Library/Application Support/Ombra`. Only root can read it. Time Machine does not back it up.
 - The app keeps only the theme, two marks for questions that it asked, the date of the donation notice and the window size.
 - The log has no account number, key, IP address, network name, place or DNS name.
-- "Keep detailed logs" (off by default) writes a second log with addresses and places. Only root can read it. Ombra deletes it when
-  you turn it off or log out.
+- "Keep detailed logs" (off by default) writes a second log with addresses and places. Only root can read it, and the service gives
+  it only to the user who logged in. Ombra deletes it when you turn it off or log out.
 - A diagnostics file goes only to the place that you choose. It gets the second log only if you set its check box.
 - If the service crashes and you share Mac analytics, macOS can send the crash report to Apple.
 - The API gets the name `Ombra-Mac/<version>`.
@@ -350,6 +350,10 @@ Risks that stay:
 14. Ombra cannot lock the Mac before the first network comes, because a connect needs a network, as in the official app. To be
     covered from the first packet of a new network, connect before you leave a good network and keep the VPN on, or use the kill
     switch.
+15. Ombra has no crash reporter, but macOS has one. After a crash of the Ombra service, macOS writes a report with the state of
+    its threads, and sends it to Apple if "Share Mac Analytics" is on (System Settings > Privacy & Security > Analytics &
+    Improvements). The service holds your account number and its keys in memory, and no test shows what such a report holds. Turn
+    that setting off.
 
 ## Licence
 

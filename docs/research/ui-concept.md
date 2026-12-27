@@ -41,7 +41,7 @@ After the Connect screen of Ombra Android, in the wide window of a Mac (E12). It
 1. The headline of 3.1 (26 pt, in the colour of 3.3) and the second line (15 pt). They keep their height, so the control never moves. The second line can be a warning, so it is never cut: a long headline gets smaller (UO-3).
 2. **The control**: one round button of 168 pt. A click does what the switch of the status menu does (5.3): it connects to the last choice, which the route shows, or it does the main action of 3.5. Its name is below it: "Connect" while off, else the label of the main button. The main menu keeps "Quick Connect" (Command-Return) and "Connect to {choice}" (Option-Command-Return). So the tooltip of the control names the item that does the same: "Connect to Gothenburg (Option-Command-Return)", or "Quick Connect (Command-Return)" when the last choice is the fastest exit (UO-1).
 3. The badge line of 0.2.
-4. The notice of 4.3: a card, with the fill `redFill` for a problem. It is below the control, because the words of row 11 say "the step below".
+4. The notice of 4.3: a card, with the fill `redFill` for a problem. It is below the control, because the words of row 11 say "the step below". The page keeps a space of 96 pt for it below the control, also while there is no notice: the height of a notice with two lines and its buttons. A notice often comes 5 or 10 s after a click, when the pointer goes to "Cancel Connecting". Without the space, the page got higher and moved the control up by 57 pt at that moment (`docs/review/code-polish.md`, UP-4). Only a longer notice makes the page higher.
 
 | Look | When | Fill | Sign |
 |---|---|---|---|
@@ -1754,7 +1754,7 @@ Test: each text colour has 4.5:1 or more on each fill, also white on `check`. `c
 - The headline and its second line are one element. When the short form changes, the app posts an announcement with the new short form, only while the window is in front.
 - The switch row of the menu is one element with the role of a switch, the short form as its value and "Leak lock on" as a hint.
 - Session values are read as "Latency, 28 milliseconds". They have the trait `.updatesFrequently`.
-- Reduce Motion: a still moon. Reduce Transparency: `glassPanel` is a solid fill, buttons are `.bordered`. Increase Contrast: hairlines at full strength.
+- Reduce Motion: a still moon. Reduce Transparency: `glassPanel` is a solid fill, buttons are `.bordered`. Increase Contrast: a line around each card, the notice, the search field, the two sides of Location and the disc of the connect control (`contrastEdge`), because the fill of a card and the fill of the window are almost the same colour.
 - Colour is never the only sign: each state has a word and a shape.
 - All pages work with the largest text size of macOS: the column scrolls, no text is cut except the menu problem text, which is complete in the window.
 - The account number is read digit by digit, in groups of four.

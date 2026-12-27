@@ -42,7 +42,10 @@ import Testing
         },
         Row(3, "The Ombra service has a fault", "", "Service fault", .ring, mark: true) { $1.problem == .serviceFault },
         Row(4, "Disconnecting", "Ombra removes the routes and opens the lock.", "Disconnecting...", .waning, .normal,
-            (.disconnecting, "Disconnecting", false)) { moment, _ in moment.pending == .disconnect },
+            (.disconnecting, "Disconnecting", false)) {
+            // "No result yet": the state that says "off" is the result.
+            $0.pending == .disconnect && ($1.phase != .off || $1.problem == .unlockFailed)
+        },
         Row(5, "The lock did not open", "Press Disconnect again, or restart this Mac.", "The lock did not open", .crescent,
             mark: true, .red, disconnect) { $1.problem == .unlockFailed },
         Row(6, "Page", nil, "Log in, or disconnect", .ring, mark: true, .normal, disconnect) {
@@ -109,8 +112,10 @@ import Testing
             && wording.tone == row.tone && (wording.hasMark == (row.hasMark || moment.notice?.marksIcon == true))
         let page = row.headline == "Page" || (wording.headline == row.headline.replacing("~", with: "Gothenburg")
             && (wording.second ?? "") == second(row, state))
-        // A double click must not connect and disconnect (UI 3.5).
-        let isFree = moment.pending != .connect && moment.pending != .disconnect
+        // A double click must not connect and disconnect (UI 3.5). After the VPN is off, the button of the next connect keeps
+        // its look while the `disconnect` still waits: `AppModel.connect` sends nothing in that time.
+        let isOff = state.phase == .off && state.problem != .unlockFailed
+        let isFree = moment.pending != .connect && (moment.pending != .disconnect || isOff)
         return words && page && wording.button == row.button.map { button in
             var expected = MainButton(button.kind)
             (expected.label, expected.isEnabled) = (button.label, button.isOn && isFree)

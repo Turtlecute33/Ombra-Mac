@@ -82,9 +82,10 @@ import Testing
             }
         }
         await start(.connected)
-        #expect(row()?.word == "Connected" && row()?.label == "Gothenburg, Sweden, Connected" && row()?.help == "Connected")
+        #expect(row()?.word == "Connected" && row()?.label == "Gothenburg, Sweden, 2 servers, Connected"
+            && row()?.help == "Connected")
         await start(.connected) { $0.problem = .otherVpn }
-        #expect(row()?.word == nil && row()?.label == "Gothenburg, Sweden" && row()?.help == "Another VPN is on")
+        #expect(row()?.word == nil && row()?.label == "Gothenburg, Sweden, 2 servers" && row()?.help == "Another VPN is on")
         app.disconnect()
         #expect(row()?.word == nil && app.inUse == nil && row()?.help == "Click to connect")
     }
@@ -121,7 +122,12 @@ import Testing
         let view = city.map {
             LocationRowView(row: $0, side: .exit, inUse: nil, isSelected: false, isEnabled: true, choose: {}, toggle: {}, pin: {})
         }
-        #expect(view?.label == "Stockholm, Pinned")
+        // VoiceOver hears what the eye gets from the row and from the row of the country above it.
+        #expect(view?.label == "Stockholm, Sweden, 2 servers, Pinned")
+        let running = row("Gothenburg", in: rows(open: [sweden], running: gothenburg)).map {
+            LocationRowView(row: $0, side: .exit, inUse: nil, isSelected: false, isEnabled: true, choose: {}, toggle: {}, pin: {})
+        }
+        #expect(running?.label == "Gothenburg, Sweden, 1 server, Connecting")
 
         // An open city: its servers are one step further in.
         let servers = rows(open: [sweden, stockholm]).filter(\.isSmall)

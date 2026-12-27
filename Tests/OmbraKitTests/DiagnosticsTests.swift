@@ -19,10 +19,13 @@ import Testing
     final class Asked { var names: [String] = [], options: [String?] = [] }
 
     /// The error, and what the panel had. `option`: the user sets the check box.
-    func save(isDetailed: Bool, option: Bool = false, to file: URL?) async -> (error: String?, asked: Asked) {
+    func save(isDetailed: Bool, isMine: Bool = true, option: Bool = false, to file: URL?) async -> (error: String?, asked: Asked) {
         app.open()
         await settle()
-        client.answer(DaemonMessage(ok: true, state: .sample("off") { $0.settings.detailedLog = isDetailed }))
+        client.answer(DaemonMessage(ok: true, state: .sample("off") {
+            $0.settings.detailedLog = isDetailed
+            $0.account?.mine = isMine
+        }))
         await settle()
         let asked = Asked()
         async let error = Diagnostics.failure(app: app, window: nil) { @MainActor name, option_, _ in
@@ -52,6 +55,19 @@ import Testing
             app.sessionChanged(isActive: false)
             app.sessionChanged(isActive: true)
         }
+    }
+
+    /// DESIGN §5.11: the daemon gives the detailed log only to the user who logged in. Another user of this Mac gets no check box
+    /// for it, and the file has the normal log.
+    @Test func aUserWhoDidNotLogInHasNoCheckBoxForTheDetailedLog() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "file.txt")
+        let (error, asked) = await save(isDetailed: true, isMine: false, to: file)
+        #expect(error == nil && asked.options == [nil])
+        #expect(client.sent.filter { $0.cmd == .log } == [.log(detailed: false)])
+        #expect(try String(contentsOf: file, encoding: .utf8).hasSuffix("\n\nnormal log\n"))
+        let state = DaemonState.sample("off") { $0.account?.mine = false }
+        #expect(!state.canUseDetails && DaemonState.sample("off") { $0.account?.loggedIn = false }.canUseDetails)
     }
 
     /// EX-186.

@@ -63,7 +63,9 @@ public nonisolated struct Wording: Equatable, Sendable {
             return Wording("The Ombra service has a fault", nil, short: "Service fault", isWanted ? .crescent : .ring,
                            hasMark: true, .normal, canDisconnect ? .disconnect : nil, isEnabled: isFree)
         }
-        if pending == .disconnect {
+        // Only until the state says that the VPN is off. The command stays some time after that, against a double click, and
+        // the words must not wait for it.
+        if pending == .disconnect && (isWanted || state.problem == .unlockFailed) {
             return Wording("Disconnecting", "Ombra removes the routes and opens the lock.", short: "Disconnecting...", .waning,
                            .normal, .disconnecting, isEnabled: false)
         }
@@ -258,6 +260,10 @@ public nonisolated extension DaemonState {
     var strictNote: String {
         settings.strict && lock == .broken ? "\(LockText.strictFailed) \(Texts.strictDetail)" : Texts.strictDetail
     }
+
+    /// The detailed log has the places and the addresses of the user who logged in. The daemon gives it only to this user, and only
+    /// this user changes its setting (DESIGN §5.11). Without a login, each user can.
+    var canUseDetails: Bool { account?.loggedIn != true || account?.mine == true }
 
     /// The user wants the local network blocked.
     internal var isLanClosed: Bool { settings.strict || !settings.lan }

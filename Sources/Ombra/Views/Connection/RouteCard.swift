@@ -45,7 +45,7 @@ struct RouteCard: View {
         // One chosen server always has its name (XP-8).
         let chosen: String? = if case .one = app.target { app.target.map { Places.choice($0, in: app.exits) } } else { nil }
         let detail = server.map { [Places.country($0.country), state.note($0)].compactMap(\.self).joined(separator: " · ") }
-        return HopStop(country: server?.country ?? choice.country(in: app.exits), symbol: "bolt.fill", label: Texts.routeExit,
+        return HopStop(country: server?.country ?? choice.country(in: app.exits), label: Texts.routeExit,
                        title: server.map { chosen ?? $0.name } ?? (isFastest ? Texts.fastest : Places.choice(choice, in: app.exits)),
                        detail: detail ?? below(choice, in: app.exits), help: Texts.chooseExitHelp) {
             navigator.show(.location)

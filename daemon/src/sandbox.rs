@@ -350,6 +350,12 @@ mod tests {
             }
             assert_eq!(files.read_log(true), "line\n\ndetailed.log\nline\n");
             files.delete_detailed().unwrap();
+            // The flush of a connect. `Files` would go back to the slow one without a word.
+            files.set_wish(Wish::ThisBoot).unwrap();
+            for path in [folder.join("state"), folder.join("state/wanted")] {
+                // SAFETY: the call has no pointer, and the descriptor is open until the end of the statement.
+                assert_eq!(unsafe { libc::fcntl(File::open(path).unwrap().as_raw_fd(), libc::F_BARRIERFSYNC) }, 0);
+            }
 
             // The calls of the core. It also asks for its folder, which is there.
             let (state, new) = (folder.join("state"), folder.join("state/core/new"));

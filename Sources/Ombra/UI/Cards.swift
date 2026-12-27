@@ -12,7 +12,24 @@ enum Card {
 
 extension View {
     /// One rounded surface for a group of rows or for one block.
-    func card() -> some View { background(Color.ombraPanel, in: .rect(cornerRadius: Card.radius)) }
+    func card() -> some View {
+        background(Color.ombraPanel, in: .rect(cornerRadius: Card.radius)).contrastEdge(.rect(cornerRadius: Card.radius))
+    }
+
+    /// With Increase Contrast, a line around a surface of the app (UI 12.4): the fill of a card and the fill of the window are
+    /// almost the same colour.
+    func contrastEdge(_ shape: some InsettableShape) -> some View { modifier(ContrastEdge(shape: shape)) }
+}
+
+private struct ContrastEdge<Edge: InsettableShape>: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let shape: Edge
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if contrast == .increased { shape.strokeBorder(Color.ombraQuiet, lineWidth: 1).allowsHitTesting(false) }
+        }
+    }
 }
 
 /// A page of cards: one column in the middle of the window, which scrolls.
@@ -27,6 +44,19 @@ struct CardPage<Content: View>: View {
                 .padding(.vertical, 20)
                 .frame(maxWidth: .infinity)
         }
+    }
+}
+
+/// The title of a page that has no tab: a page of Settings, and Help.
+struct PageTitle: View {
+    let text: String
+
+    var body: some View {
+        Text(verbatim: text)
+            .font(.title.weight(.semibold))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 16)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

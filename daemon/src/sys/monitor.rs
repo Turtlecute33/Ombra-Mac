@@ -45,6 +45,12 @@ impl Key {
     pub fn fake(n: u8) -> Self {
         Self(["service", "address", "router", "signature"].map(|part| format!("{part} {n}")))
     }
+
+    /// The same network before macOS stored its signature.
+    pub fn without_signature(mut self) -> Self {
+        self.0[3].clear();
+        self
+    }
 }
 
 impl fmt::Debug for Key {
@@ -143,9 +149,10 @@ const DEBOUNCE: Duration = Duration::from_millis(100);
 /// `read` for this, after `watch`, so that no change is lost between the two.
 ///
 /// In `changed`, only make the plain values of `control::look` and send them to the main thread. `Control` then calls
-/// `Machine::check_dns` and `Machine::check_others` each time. If `choose` gives another result than before, also no network,
-/// it calls `Machine::set_interface` and then `Machine::check`. If the store does not answer, there is no call: nobody knows
-/// the network, so the last state stays. The debounce is in `cf::watch`, so the caller needs none.
+/// `Machine::check_dns` and `Machine::check_others` each time. If `choose` gives another network than before, also no network,
+/// it calls `Machine::set_interface` and then `Machine::check`, but not for a signature that comes after the address. If the store
+/// does not answer, there is no call: nobody knows the network, so the last state stays. The debounce is in `cf::watch`, so the
+/// caller needs none.
 pub fn watch(queue: Queue, changed: impl Fn(Snapshot) + Send + 'static) -> Result<(), Error> {
     let (keys, pattern) = watched();
     cf::watch(&keys.each_ref().map(String::as_str), &[pattern], queue, DEBOUNCE, move |store| {

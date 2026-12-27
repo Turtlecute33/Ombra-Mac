@@ -9,6 +9,7 @@ struct HelpView: View {
 
     var body: some View {
         CardPage {
+            PageTitle(text: Navigator.Section.help.title)
             GroupTitle(text: Texts.trouble)
             VStack(alignment: .leading, spacing: 10) {
                 Text(Texts.troubleIntro)
@@ -29,8 +30,9 @@ struct HelpView: View {
             RowGroup {
                 Row(title: Texts.saveDiagnostics, detail: Texts.diagnosticsDetail) { DiagnosticsButton(title: Texts.save).glassButton() }
                 if let state = app.state {
-                    SwitchRow(title: Texts.detailedLog, detail: Texts.detailedLogDetail, value: state.settings.detailedLog,
-                              help: Texts.Help.detailedLog) { Change(detailedLog: $0) }
+                    SwitchRow(title: Texts.detailedLog, detail: Texts.detailedLogDetail,
+                              note: state.canUseDetails ? nil : Texts.detailedLogNotMine, value: state.settings.detailedLog,
+                              isOff: !state.canUseDetails, help: Texts.Help.detailedLog) { Change(detailedLog: $0) }
                 }
             }
             GroupTitle(text: WaysOut.title)

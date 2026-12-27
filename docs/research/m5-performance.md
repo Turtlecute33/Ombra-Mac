@@ -7,6 +7,7 @@ Summary:
 4. A connected socket has three traps: socket errors can stop the QUIC endpoint (PF-26), an address change stops the socket (PF-27), and a full interface queue gives `ENOBUFS` (PF-25). The code must handle all three.
 5. `-C target-cpu=apple-m5` gives no gain and makes a binary that is not safe on other Macs. A LaunchDaemon without `ProcessType` runs with a utility clamp (priority 20, not 31): set `ProcessType` to `Interactive`. Hardware memory tagging costs about 0 to 4 % CPU: turn it on (PF-29).
 6. During an upload, all packets wait in one line behind the queues of the kernel: up to 87 ms at 10 Mbit/s. A limit of the utun socket that follows the rate, and core patch P63, make the ping during an upload shorter on uplinks below about 100 Mbit/s. In the lab model it is 81 ms in place of 160 ms at 10 Mbit/s, and 133 ms in place of 465 ms at 3 Mbit/s, with the same rate. From 300 Mbit/s nothing changes (PF-34, PF-35).
+7. The limit of the window by delay goes off after each short dip of the rate of the link, and Wi-Fi has such dips all the time. No link of the lab had one, so no run showed it. A new lab case shows it, and core patch P64 corrects it: 30 ms in place of 41 to 185 ms of ping during an upload with dips. But it costs 24 % of the rate on a link with much jitter, so it is behind a cargo feature and off (PF-36). On a real interface the connected socket needs 21 to 43 % less CPU at daily rates with the same ping, but the test did not reach the fault that turned it off (PF-37).
 
 Date: 2026-12-23. Machine: Apple M5 (4 P + 6 E cores), 16 GB, macOS 27.3.1, on AC power.
 All numbers are ESTIMATES for this one Mac. Other agents and an Android emulator ran at the same time (load average 2 to 5), so the numbers are noisy.
@@ -525,6 +526,109 @@ Lab (`lab_slow_mac` and the link scenarios with `LAB_UTUN=1`, 4 uploads, 2 or 3 
 Implication for Ombra Mac: core patch P63, in the core from `f6c742e`.
 VERIFY (owner): the same test as PF-34, on a link below 4 Mbit/s if there is one.
 
+### PF-36: A dip of the rate of the link turned the limit of the window off.
+Evidence:
+- The limit of the window by delay (core patch P59) tests each change of the window: a step down, or a step up. A review of the code
+  (`docs/review/code-polish.md`, CR-1) found that a period with a short dip of the rate of the link looks as "the delay is not our
+  queue" in both tests. The RTT with our own queue then became the base, and there was no step down for 2 to 16 s.
+- Each link of the lab had a constant rate. A radio link has no constant rate, so no lab run showed the fault. The live ping during
+  an upload on Wi-Fi was 51 to 70 ms (p95, PF-32), and the lab gave 20 to 23 ms for the model of that link.
+- New: the link emulator of the core has dips (`lab_dips`): each second a stop of 40 ms, or each 0.5 s a rate of 40 % for 60 ms.
+
+Change (core patch P64, `bbr/delay_cap.rs`, behind the cargo feature `delay-cap-dips`): a step tells something only when nothing
+else changed in its period.
+- A step up is no proof that the delay is not ours. If the rate goes up more than the step can give (the end of a dip), or not at
+  all, the step is undone.
+- A step down whose queue is gone is a success, also when the rate is lower for a moment: the inner flows slow down while the
+  tunnel holds their packets. Before, a lower rate undid such a step, the window went back to a size that limited nothing, and
+  the next step held the flows again.
+- A step down that fails counts as "not our queue" only when the RTT is the same and the rate fell as the window or not at all.
+  With a longer RTT or a much lower rate it tells nothing, and the next step waits 250 ms.
+
+Lab: `LAB_UTUN=1 scripts/lab.zsh ab HEAD 5` in the Ombra repo, with the stand-in for the utun as in the Mac daemon, 5 runs for each
+side in turn, 7 link scenarios, 2026-12-27 (estimates). Ping p50 and p95 during the upload, and the rate:
+
+| Link | Phase | Without P64 | With P64 | |
+|---|---|---|---|---|
+| 50 Mbit/s, RTT 10 ms | a stop of 40 ms each second | 82 and 138 ms, 44.4 Mbit/s | 30 and 46 ms, 45.0 Mbit/s | "clear" |
+| | 40 % of the rate for 60 ms each 0.5 s | 185 and 231 ms, 42.7 Mbit/s | 31 and 57 ms, 43.5 Mbit/s | "clear" |
+| | the 10 s after the dips | 34 and 211 ms | 30 and 36 ms | "clear" |
+| 300 Mbit/s, RTT 11 ms | a stop of 40 ms each second | 41 and 66 ms | 31 and 49 ms | "clear", the same rate |
+| | 40 % of the rate for 60 ms each 0.5 s | 43 and 74 ms | 31 and 55 ms | "clear", the same rate |
+| | the 10 s after the dips | 48 and 60 ms | 30 and 36 ms | "clear", the same rate |
+| 400 Mbit/s, RTT 11 ms (`lab_mac`), RTT 120 ms, a move to 20 Mbit/s, 3 and 1 Mbit/s | | | | no clear change for the worse |
+| 100 up and 200 down, 4 uploads and 4 downloads | | 48 and 88 ms | 32 and 40 ms | the ranges overlap |
+| **30 Mbit/s, RTT 50 ms, a random delay of up to 30 ms** (`lab_jitter`) | | 26.1 Mbit/s, 119 and 173 ms | **19.8 Mbit/s**, 108 and 123 ms | **the rate is "clear" lower: -24 %** |
+
+- The cost in the last row has a reason in the design of the limit. It permits a queue of 37.5 ms above the smallest RTT of the
+  connection, and on that link the delay of the link itself is almost as large. Without P64 the rate stays high there only because
+  the same wrong "not our queue" keeps the limit off. The limit needs a rule for jitter before P64 can be the default.
+- The lab counts each hold of an inner flow as a loss. The TCP of macOS gets no loss from the queue of the utun (DESIGN §5.4), so
+  the real cost can be smaller [not measured].
+- Three other versions of the same day are not kept. Without the second point, the rate fell for some seconds in 4 of 16 phase
+  runs, for example to 143 in place of 281 Mbit/s: a trace of the limit showed the cause. A step down that counts as a success at
+  each fall of the RTT cost 19 % in `lab_jitter`. A wait of one period after a large rate loss changed nothing there.
+
+Implication for Ombra Mac: P64 is in the core, but off, as C2: the default build has the behaviour of build 9. To test it, add
+`"delay-cap-dips"` to the features of the core in `daemon/Cargo.toml`.
+VERIFY (owner, T11): the ping and the rate of an upload on Wi-Fi, with the feature and without it in turn. If the home Wi-Fi has
+the gain and no loss of rate, the feature can go on for this Mac.
+
+### PF-37: On a real interface the connected socket gives its CPU gain. The question of PF-32 is still open.
+Evidence: the LAN lab of the Ombra repo, `LAB_REPEATS=1 LAB_FEATURES=connected-udp scripts/lab.zsh ab -r HEAD 5
+lab::bench::bench_padding`, 2026-12-27, the Mac on Wi-Fi, the far end on the home server. 5 runs for each side in turn
+(`docs/research/measure.md` of that repo, MS-6):
+
+| Case | Number | Without the socket | With it | Change |
+|---|---|---|---|---|
+| Upload max (about 190 Mbit/s) | ping p50 and p95 | 8.8 and 14.6 ms | 8.4 and 14.7 ms | the ranges overlap |
+| Upload 10 Mbit/s | client CPU for each GB | 79.6 s | 45.2 s | -43 %, "clear" |
+| Download 25 Mbit/s | client CPU for each GB | 39.8 s | 27.8 s | -30 %, "clear" |
+| Download 100 Mbit/s | client CPU for each GB | 10.5 s | 8.2 s | -21 %, "clear" |
+| Idle, a ping each 10 ms | client CPU | 2.31 % | 1.54 % | -34 %, "clear" |
+
+- The gain at the fixed rates is larger than on the loopback interface (PF-32: 22 % and 13 %), as PF-31 expected: a real interface
+  has the policy lookup for each packet of a socket without a peer.
+- The first try of this command failed in the script: `LAB_FEATURES` went to cargo as one word. So no comparison of a feature ran
+  before this day.
+- The run does not show what PF-32 saw. The counters `flow control` and `early` of the Wi-Fi queue (`netstat -qq -I en0`) had the
+  same values before and after the 10 runs, so the queue of the Mac was never full. The limit of `upload max` was the far end
+  (likely its receive buffer, `docs/review/code-polish.md` CR-12), not the link.
+
+Implication for Ombra Mac: C2 stays off. Nothing here is against it, and the CPU gain at daily rates is large, but the one fault
+that turned it off was not in the test.
+VERIFY: the far end with a receive buffer of 8 MiB, then the same comparison with the two counters for each side. Then the owner
+test of T11 with the app. If the stop of the flow makes the ping longer there, CR-3 of the review has the next step: a stop of the
+kernel must reach the limit of the window.
+
+### PF-38: After a long sleep, the 2 s of probes only delayed the next connect.
+Evidence:
+- The relay closes a QUIC connection 600 s after the last packet of the client (`QUIC_IDLE_TIMEOUT`, the smaller value of both
+  sides counts). The timers of quinn use the clock that stops in a sleep (PF-20), so quinn does not close the connection, and the
+  check after a wake (P55) probed for 2 s before the core could connect again.
+- The liveness check has the clock that goes on in a sleep (`WakeInstant`).
+
+Change (core patch P65): the check keeps the time of the last packet to the relay or from the exit. At a wake or a move, a tunnel
+without a packet for 1200 s is dead at once. It is two timeouts and not one: the relay starts its time again one time when it sends
+its first packet after the last one of the client, for example a packet of a server for an open connection that comes in the
+sleep.
+
+Implication for Ombra Mac: after a night with the lid closed, the connect starts about 2 s sooner. After a sleep below 20 minutes
+nothing changes. No lab can measure it: T7.
+
+### PF-39: Three small costs of the daemon.
+Evidence (`docs/review/code-polish.md`, DR-2, DR-7, DR-8):
+- **The wish on the disk.** Each Connect and each Disconnect waited for `F_FULLFSYNC` of the file `wanted` on the main thread,
+  before the lock and before the unlock. A wish for this boot is void after each power failure, so it now uses `F_BARRIERFSYNC`.
+  Medians of 30 calls in 3 rounds, debug build, in a temporary folder of this Mac: Connect 7.8 ms to 1.7 ms, Disconnect 3.5 ms to
+  0.9 ms. The kill switch keeps the full flush.
+- **A late signature.** At a Wi-Fi join, macOS stores the signature some 100 ms after the address. The second look tested the lock
+  again: about 10 runs of `pfctl`, each with a `fork` (PF-33). Now the results stay.
+- **A tunnel without room.** The reader looked each millisecond for as long as the tunnel had no room: about 1000 wakeups each
+  second on a dead path, in the 5 s without a network, and in an upload below about 1.3 Mbit/s. After 8 looks the wait is now 4 ms.
+
+Implication for Ombra Mac: all three are in the daemon. T11 measures the wakeups.
+
 ---
 
 ## 6. Memory and size
@@ -617,6 +721,9 @@ Gains are estimates from loopback. "Keep" needs a measured gain on the real path
 | 7 | QoS `USER_INITIATED` for the data thread | Ping under load, not known | 3 lines | Energy | Measure under load |
 | 8 | A short line behind the queues of the interface: the socket of the utun and the send queue (PF-34) | Ping during an upload below about 100 Mbit/s: 160 to 81 ms at 10 Mbit/s in the model | About 50 lines in the daemon, 1 constant in the core | A kernel that refuses a new value: the old one stays | Built. Owner test T11 |
 | 9 | The limit of the window by delay from 0.5 Mbit/s (PF-35) | Ping during an upload below 4 Mbit/s: 465 to 133 ms at 3 Mbit/s in the model | 1 constant in the core | Few packets in each period of the limit | In core patch P63. Owner test T11 |
+| 10 | A limit of the window that a dip of the link does not turn off (PF-36) | Ping during an upload on a link whose rate changes: the table of PF-36 | About 60 lines in the core | 24 % less rate on a link with much jitter (lab model) | Built, but off: core patch P64 behind the feature `delay-cap-dips`. Owner test T11 |
+| 11 | No probes at a wake after 20 minutes without a packet (PF-38) | About 2 s sooner back after a long sleep | About 40 lines in the core | A connect in place of a tunnel that would still live: only if the relay keeps a connection longer than its timeout | Core patch P65. Owner test T7 |
+| 12 | The wish with a flush that keeps only the order, no second lock test for a late signature, a longer wait for a tunnel without room (PF-39) | About 6 ms of each Connect, about 10 runs of `pfctl` at a Wi-Fi join, about 750 wakeups each second in a stall | About 60 lines in the daemon | None found | Built |
 
 Costs that we accept: hardware memory tagging, 0 to 4 % (PF-29).
 
@@ -641,6 +748,8 @@ Rejected:
 4. Does the relay ask for fewer ACKs (`frame_rx.ack_frequency`)? This is still open from the Android project.
 5. Closed: the joined timers of launchd do not reach the timers of tokio (PF-30).
 6. Does the kernel of macOS 27 take each new limit of the utun socket, and how long is the ping during an upload on a slow uplink? Owner test T11 (PF-34, PF-35).
+7. Does the ping during an upload on the real Wi-Fi fall with P64 as in the model, and does the rate stay? Owner test T11 (PF-36). And which rule lets the limit work on a link with jitter?
+8. Does a stop of the flow by the kernel make the ping longer with the connected socket? The LAN lab needs a far end that is not the limit (PF-37).
 
 Closed by the second review: how much of PF-4 stays with the public `sendmsg` only (all of it up, half down). The question about private system calls is no longer necessary: their gain is about 2.5 %.
 
