@@ -74,7 +74,7 @@ public nonisolated struct Notice: Equatable, Sendable {
         }
     }
 
-    /// The icon gets its ! (UI 5.1).
+    /// The icon gets its dot (UI 5.1).
     var marksIcon: Bool {
         switch kind {
         case .stuck, .problem, .signIn, .lock: true

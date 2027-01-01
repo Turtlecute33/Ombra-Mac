@@ -1,14 +1,14 @@
 # Ombra Mac: design
 
 This document is the single source of truth for Ombra Mac. Code comments cite it as "DESIGN §x.y".
-It was revised on 2026-12-24, because the owner changed the direction (§2.1), and after three reviews (`docs/review/v2-*.md`). On 2026-12-25 it got each change of the build round and of the four code reviews (§16). On 2026-12-27 it got the changes of four more reviews (§16.7). It describes the code of version 0.1.1 as it is. No part of it ran as root yet.
+It was revised on 2026-12-24, because the owner changed the direction (§2.1), and after three reviews (`docs/review/v2-*.md`). On 2026-12-25 it got each change of the build round and of the four code reviews (§16). On 2026-12-27 it got the changes of four more reviews (§16.7), and on 2027-01-01 the icon without arrows (§16.8). It describes the code of version 0.1.2 as it is. No part of it ran as root yet.
 
 Contents: 1 Purpose. 2 Decisions. 3 Goals. 4 Architecture. 5 The daemon. 6 Sequences. 7 IPC. 8 The app. 9 Security. 10 Privacy.
 11 Performance. 12 Dependencies. 13 Build and release. 14 Tests. 15 Platform assumptions. 16 Build record. 17 Open for the owner. 18 Open risks.
 
 How to read it:
 - Two files belong to this design. **`docs/research/experience-spec.md`** says what the app does: rows `EX-n`, open points `O-n`, parts `C.n`. **`docs/research/ui-concept.md`** says how it looks and has each text: "UI n.m" is its part n.m. If they differ from this document, this document wins for the daemon, the IPC and security. The concept wins for screens and texts. The spec is not edited any more: §2.5 lists its corrections.
-- Finding IDs point to `docs/research/`: CB `core-boundary`, LS `linux-service`, UA `upstream-apple`, UD `upstream-delta`, OP `ombra-product`, MC `mac-conventions`, MT `macos-tunnel`, MP `macos-privilege`, PF `m5-performance`, BH `official-behaviour`, OF `ombra-android-features`.
+- Finding IDs point to `docs/research/`: CB `core-boundary`, LS `linux-service`, UA `upstream-apple`, UD `upstream-delta`, OP `ombra-product`, MC `mac-conventions`, MT `macos-tunnel`, MP `macos-privilege`, PF `m5-performance`, BH `official-behaviour`, OF `ombra-android-features`, OV `other-vpn-apps`.
 - Review IDs point to `docs/review/`: LK `leaks`, PI `privilege-ipc`, CI `core-integration`, SM `simplicity`, PL `platform`, OR `ops-recovery`, UX `ux-mac`. The IDs AB, LG, IP, IN, TQ, SC, CK and the lead decisions L1 to L10 are in `m0-code`. The IDs PS, PV, SP, AP-1 to AP-13 and FC are in `m0-probe-app`. XP is in `v2-experience`, SE in `v2-security`, BP in `v2-build-plan`. The code reviews: LO is in `code-lock`, AN in `code-account-number`, AP-14 to AP-29 in `code-app`. "code-pre-sandbox PS-n" is in that file, because PS is used two times.
 - **[Pn]** marks an assumption about macOS that is not proven. Row Pn of §15 has the test that shows a fault, and the change of the design. The numbers are those of the root probe of M0, which is deleted (N11). A P with a number in round brackets, for example (P33), is a patch of the Ombra core (`core/rust/UPSTREAM.md`). **[install]** marks a statement that the first install proves. **[owner Tn]** marks an owner test (§14.4). §6.17 has the behaviour at run time for each one that the VPN needs.
 - **[checked]** marks a fact that was tested on this Mac without root.
@@ -68,6 +68,7 @@ Rule: no text of the project says "better protection" or "faster" before the nam
 | E10 | **Direction, 2026-12-25, after the first install.** The owner: the UI "still looks a bit chaotic and too crowded, too much sub text, informations", "reorganize everything and give to the UI a more minimal and original modern approach". The first answer of the lead was a small window with four tabs, a route in one line and an info button for each text. Of this, only the tabs stay (E11) |
 | E11 | **Direction, 2026-12-25, about that answer.** The owner: "super empty and small", "Take more inspo from ombra app, the only thing i really like is the menu on top with the 4 tab", "remove speed in up and down when clicking on the icon in the navbar, i want just essential htings in the UI". The lead reads it as the Ombra style (UI part 0): the four tabs, a larger window, and each page after its screen of Ombra Android: the state in large words, one large round connect control, the route card and the card of the live numbers, cards with a title and one line for each row, and an overview of Settings with a page behind each row. The status menu has no "Live Usage". It changes the choice of UI part 1 (a sidebar with the six official sections, each control with its text on one page). The words of the states, the honesty rules of §8.4 and the rules of the account number (§8.9) do not change |
 | E12 | **Direction, 2026-12-25, after the install of that style.** The owner: "reorganize the main page to fit in the default window size, if needed rearrange elememnts and optimize it for pc screen. also group the vpn relay page for country not for city and let people pin if needed". What the lead found on his Mac: macOS had a frame of 640 x 652 below the name `window`, which was the smallest size. So his window opened there, and Connection was one column that he must scroll. How the frame came there is not known. The lead reads the direction as: Connection has only the layout of two columns, the smallest window has the space for it (860 x 600), and the stored frame has a new name. Location has one row for each country, as in Ombra Android, with its cities below it, and a row that can have a pin shows it always. The pin contract of §7.3 does not change: an exit pin is a city, an entry pin is one relay (UI 0.2 to 0.4) |
+| E13 | **Direction, 2027-01-01, about the icon in the menu bar.** The owner: "i like it now but i hate arrows, i want it clean and minimal and use only full moon, empty or other states to communicate things or with vry minimal ways, no arrows". The lead reads it as: the shape of the moon is the state, and the one other sign is a small dot for a problem, in place of the !. The icon shows no traffic (UI 5.1) |
 
 **Older decisions of the lead.**
 
@@ -157,6 +158,7 @@ The file `experience-spec.md` stays as it was reviewed. These rows are different
 | Part 1.7 step 2, EX-111, EX-113, task 20 | After a payment that Ombra opened, the creation page ends by itself when the account becomes active. "Done" is necessary only without a payment (XP-11) |
 | EX-28, task 21, part B point 8 | The account number cannot be selected. A copy stays on this Mac and goes away after a minute. For another device: show the number, then type it there (XP-17, SE-8) |
 | EX-34, EX-47 | An account that is not active always gets "expired", also without an end date or with a renewal date (XP-12) |
+| EX-37 | `dropped`: no arrows in the icon (E13) |
 | EX-41 | "Connect to {country}" is adapted, not new: the official menu has "Connect to {CC}" (XP-23) |
 | EX-45, EX-94 | "Another Server" also shows while Ombra connects to one chosen server, as on Android (XP-7) |
 | EX-49, task 22 | "Save Diagnostics…" is also in the status menu, at the official place (XP-16) |
@@ -1226,7 +1228,7 @@ The daemon is the only owner of these values. The types and defaults are also th
 
 #### 7.4.5 Traffic
 `traffic` gives the counters of the core: bytes since the start of the session, connected time and the last latency. `connection` is the ID of the session and stays the same over reconnects. Null means "not connected".
-**The app computes the rates**: the difference of the bytes divided by the difference of `ms`, only for the same `connection`, else 0 (BH-49). One loop in `AppModel` asks each second, and only while the phase is `connected`, the display is awake and the user is at the screen. It serves the icon, the menu and the window. It runs also without a window, because the icon in the menu bar shows arrows for the traffic. In each other time nobody asks, and the daemon has no timer for it.
+**The app computes the rates**: the difference of the bytes divided by the difference of `ms`, only for the same `connection`, else 0 (BH-49). One loop in `AppModel` asks each second, and only while the phase is `connected`, the window is open, the display is awake and the user is at the screen. Only the card of the numbers in Connection shows them: the icon and the menu have no traffic (E11, E13). In each other time nobody asks, and the daemon has no timer for it.
 
 #### 7.4.6 `account`
 | Field | Type | Meaning |
@@ -1446,7 +1448,7 @@ struct InUseText { let header: String, exit, entry: String?, isGreen: Bool }    
 enum LocationMenuRow { case part(String, [Item]), continent(String, [Item]), note(String) }
 struct AccountText { var heading: String, text: String?, symbol: String, tone: Tone, funding: String?, checked: String?, badge: Badge?, isPaymentUrgent: Bool }
 struct Badge { var text: String, tone: BadgeTone }             enum BadgeTone { case yellow, red }
-struct Traffic { var up, down: String?, latency: String?, session: String, isUpActive, isDownActive: Bool }
+struct Traffic { var up, down: String?, latency: String?, session: String }
 
 // ---- Pure functions ----
 enum Places { static func flag(_ country: String) -> String;                    static func country(_ code: String) -> String
@@ -1654,7 +1656,7 @@ No system change for an equal config (§5.3.5). The state comes by push. The rel
 - `ProcessType` Interactive is necessary: without it, launchd holds the job at utility priority (PF-17).
 - The data thread has the class `USER_INITIATED`. Without it, programs that use all cores delay the packets by some milliseconds, and by some 100 ms if they have this class themselves (PF-19). The line `data thread` of `ombrad.log` must have `priority=37`.
 - One thread carries about 1.8 Gbit/s up and 1.5 Gbit/s down in the lab, without `utun` and `pf` (PF-1, estimate).
-- Idle target, connected and with no window: 2 to 3 wakeups each second (estimate). One of them is `traffic` for the arrows of the icon (EX-37). It stops when the display sleeps. The 5 s look adds 0.2 and starts `pfctl` two times (about 8 ms, estimate).
+- Idle target, connected and with no window: 1 to 2 wakeups each second (estimate). The app asks for `traffic` only while its window is open (§7.4.5), so a closed window costs the app no poll. The 5 s look adds 0.2 and starts `pfctl` two times (about 8 ms, estimate).
 - In default mode, each packet of the local network walks the rules, because they keep no state (N1). T11 measures the cost for a large copy to a file server.
 - Memory tagging costs 0 to 4 % CPU (PF-29, estimate).
 - The limit of the window by delay (core patch P59) goes off for 2 to 16 s after each short dip of the rate of the link, and Wi-Fi has such dips all the time. Core patch P64 keeps it on: in the lab model the ping during an upload with dips is 30 ms in place of 41 to 185 ms. But on a link with much jitter it costs 24 % of the rate, so it is behind the cargo feature `delay-cap-dips` and off, as C2 (PF-36). The daemon of 0.1.1 has the behaviour of build 9 there.
@@ -1856,7 +1858,7 @@ The release has a check list: each "the README says" of this document is in the 
 - **Main menu:** its items and keys are those of UI 12.3 for off, connecting, connected and a gate page, and each item does its work. Command-Q and Command-W only close the window.
 - **Navigation:** each fix with a recorder in `Navigator.perform`. While `connecting`, each web page gives the dialog, and a page opens only after the lock opened. A click on the place in use does nothing.
 - **Places, checks, traffic:** order, search without accents, the vectors of Android for the next server, `{place}` and `{choice}` for the four kinds. `Hosting`: the truth table of the fixture, and in a small world each rule, place and change: none takes the last route away, and a change of two sides asks first. Number while typing, DNS, host name. Units, a new `connection`, a zero time.
-- **`AppModel`** with the fake client: lost session, five tries and then none, session of the user inactive and active, Disconnect works while a login is pending, the traffic loop runs only in its three conditions, the number is not in the model, an empty list sends one `refresh`, a payment that activates the account sends one `endNewAccount`, a failed log out stays until one works, the donation date moves when the notice shows.
+- **`AppModel`** with the fake client: lost session, five tries and then none, session of the user inactive and active, Disconnect works while a login is pending, the traffic loop runs only in its four conditions, the number is not in the model, an empty list sends one `refresh`, a payment that activates the account sends one `endNewAccount`, a failed log out stays until one works, the donation date moves when the notice shows.
 - **App delegate:** a login start opens no window, a second start opens the first app and ends, the Dock icon is there only with the window, the window has the frame of the last time, a normal end sends no `disconnect`, "Quit and Disconnect", the two notifications, connect at launch.
 - **The visit of Account** with a fake owner: cancel, error, lockout, no password (`passcodeNotSet` only), an error before the prompt, app not active, sleep, locked screen, 2 minutes. The clipboard with its marks and its clear.
 - **Diagnostics:** the text of the file, and a file that cannot be saved. **Look:** contrast of each colour pair.
@@ -1980,6 +1982,19 @@ The owner asked for a deep check of speed, stability, hardening and polish, with
 - Proofs: `scripts/test.zsh` passes its 23 checks with 443 Rust tests (3 of them do not run while the VPN of an installed Ombra is on) and 270 Swift tests. The pictures of `docs/screenshots` are new.
 - The core: the 314 tests of the quinn-proto copy, the tests of `bbr` and `liveness`, and the link lab. PF-36 has the comparison, and PF-37 has the first comparison of C2 on a real interface. C2 stays off.
 - No agent tested a change with root, a real `utun`, a real relay, a real sleep, a second macOS user, VoiceOver or Increase Contrast on a screen (§14.5). `docs/LIVE-TESTS.md` has a new part for each one in T4, T7, T11, T16 and T24.
+
+### 16.8 The icon without arrows, 2027-01-01
+The owner asked for an icon in the menu bar without arrows (E13). Only the app changed. The package of this state has the version 0.1.2 and `CFBundleVersion` 11. The owner ordered its release on the same day, again before the "Must" tests.
+
+| What | Before | After |
+|---|---|---|
+| Traffic | Arrows up and down in the full moon, from 10 kB/s | Nothing: a full moon is "connected" |
+| A problem | A ! in the moon | A small dot at the top right of the moon. The moons of the pages G2 to G5 have it too |
+| Question for `traffic` each second | While connected | Only while the window is open also (§7.4.5) |
+
+- Proofs: `scripts/test.zsh` passes its 23 checks with 270 Swift tests. `docs/screenshots/icons.png` has all shapes, and the 20 pictures of the pages G2 to G4 with a mark are new.
+- The owner also asked for a look at the official app and at four other VPN apps: `docs/research/other-vpn-apps.md`. The owner took none of its ideas (OV-3 to OV-8) for this version.
+- No agent saw the new icon in a real menu bar, and no agent measured the wakeups (T11).
 
 ## 17. Open for the owner
 

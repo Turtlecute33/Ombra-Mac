@@ -6,8 +6,6 @@ public nonisolated struct Traffic: Equatable, Sendable {
     public var latency: String?
     /// The connected time, for example "00:12:39". It continues over reconnects.
     public var session: String
-    /// 10 kB/s or more: the icon has the arrow (UI 5.1).
-    public var isUpActive, isDownActive: Bool
 
     /// `new` and `old` are two answers to `traffic`, one after the other. Nil: not connected.
     init?(_ new: DaemonMessage?, after old: DaemonMessage?) {
@@ -17,9 +15,7 @@ public nonisolated struct Traffic: Equatable, Sendable {
         func bytesPerSecond(_ field: KeyPath<DaemonMessage, Int?>) -> Int {
             time > 0 ? max(0, (new[keyPath: field] ?? 0) - (old?[keyPath: field] ?? 0)) * 1000 / time : 0
         }
-        let (up, down) = (bytesPerSecond(\.up), bytesPerSecond(\.down))
-        (self.up, self.down) = old == nil ? (nil, nil) : (Self.rate(up), Self.rate(down))
-        (isUpActive, isDownActive) = (up >= 10_000, down >= 10_000)
+        (up, down) = old == nil ? (nil, nil) : (Self.rate(bytesPerSecond(\.up)), Self.rate(bytesPerSecond(\.down)))
         latency = new.latencyMs.map { "\($0) ms" }
         let seconds = (new.ms ?? 0) / 1000
         session = [seconds / 3600, seconds / 60 % 60, seconds % 60].map { $0 < 10 ? "0\($0)" : "\($0)" }.joined(separator: ":")

@@ -123,7 +123,7 @@ Pages behind their rows in Settings, in cards.
 
 ## 0.8 The status menu, and the pages G4 and G5
 
-- **The status menu has no "Live Usage"** (E11). 5.2 item 9 is gone. The icon keeps its arrows (5.1), and Connection has the numbers.
+- **The status menu has no "Live Usage"** (E11). 5.2 item 9 is gone. The icon shows no traffic (5.1), and Connection has the numbers.
 - G4 is one column of 400 pt in the middle of the window: icon, name, "A private client for the Obscura VPN."; the number field and "Log In" with the same width; a line with "New to Obscura?"; "Create an Account" or "Start Trial"; the check box of the referral with its text; the legal line; "Having trouble? Save Diagnostics…"; the line about the independent app. The three facts of the left column are gone.
 - G5 has larger words. Its content stays.
 
@@ -308,25 +308,25 @@ The first row that is true wins.
 | # | Condition | Headline | Second line | Short form | Icon | Main button |
 |---|---|---|---|---|---|---|
 | 1 | No state, less than 15 s | page G1 | | "Checking..." | ring, or crescent if the last wish was on | none |
-| 2 | No answer for 15 s | page G2 | | "No answer from the Ombra service" | the same with ! | none |
-| 3 | `serviceFault` | page G2 | | "Service fault" | the same with ! | page G2 |
+| 2 | No answer for 15 s | page G2 | | "No answer from the Ombra service" | the same with a dot | none |
+| 3 | `serviceFault` | page G2 | | "Service fault" | the same with a dot | page G2 |
 | 4 | `disconnect` sent, no result yet | "Disconnecting" | "Ombra removes the routes and opens the lock." | "Disconnecting..." | wanes | "Disconnecting", off |
-| 5 | `unlockFailed` | "The lock did not open" | "Press Disconnect again, or restart this Mac." | "The lock did not open" | crescent with ! | "Disconnect" |
-| 6 | Logged out, wanted | page G4 | | "Log in, or disconnect" | ring with ! | page G4 |
+| 5 | `unlockFailed` | "The lock did not open" | "Press Disconnect again, or restart this Mac." | "The lock did not open" | crescent with a dot | "Disconnect" |
+| 6 | Logged out, wanted | page G4 | | "Log in, or disconnect" | ring with a dot | page G4 |
 | 7 | Logged out | page G4 | | "Not Connected" | ring | page G4 |
-| 8 | Off, `account.active` is false | account text (3.4) | account text (3.4) | "Not Connected" | ring with ! | "Manage Account" |
+| 8 | Off, `account.active` is false | account text (3.4) | account text (3.4) | "Not Connected" | ring with a dot | "Manage Account" |
 | 9 | Off, not `online` | "Offline" | "Ombra needs a network with IPv4 to connect." | "Offline" | ring | "Quick Connect", off |
 | 10 | Off | "Not connected" | "This Mac uses the internet without the VPN." | "Not Connected" | ring | "Quick Connect" |
-| 11 | Connecting, and a problem that a retry cannot fix (4.4) | "Cannot connect" | "Internet traffic waits. Do the step below, or cancel." | "Cannot connect" | crescent with ! | "Cancel Connecting" |
+| 11 | Connecting, and a problem that a retry cannot fix (4.4) | "Cannot connect" | "Internet traffic waits. Do the step below, or cancel." | "Cannot connect" | crescent with a dot | "Cancel Connecting" |
 | 12 | Connecting, not `online` or `noInternet` | "Offline" | "Ombra connects when the network is back." | "Offline" | crescent, still | "Cancel Connecting" |
 | 13 | Connecting after an own `connect` while connected | "Changing location to {place}" | "Internet traffic waits until the new exit works." | "Connecting..." | waxes | "Cancel Connecting" |
 | 14 | `reconnecting` | "Reconnecting to {place}" | "Internet traffic waits until the VPN is back." | "Reconnecting..." | waxes | "Cancel Connecting" |
 | 15 | Connecting | "Connecting to {place}", or "Connecting to Obscura" for a Quick Connect | "Internet traffic waits until the VPN is up." | "Connecting..." | waxes | "Cancel Connecting" |
-| 16 | Connected, and the problem `otherVpn` | "Another VPN is on" | "The traffic of this Mac does not use Ombra now." | "Another VPN is on" | crescent with ! | "Disconnect" |
+| 16 | Connected, and the problem `otherVpn` | "Another VPN is on" | "The traffic of this Mac does not use Ombra now." | "Another VPN is on" | crescent with a dot | "Disconnect" |
 | 17 | Connected, `lock` is `ok`, no old flows, no problem | "Connected to {place}", green | "Traffic is protected." | "Connected to {place}" | full | "Disconnect" |
 | 18 | Connected, `lock` is `ok`, old flows, no problem | "Connected to {place}", green | "Traffic uses the VPN." | the same | full | "Disconnect" |
 | 19 | Connected, `lock` is `off` (no test result yet), no problem | "Connected to {place}" | 3.2 | the same | full | "Disconnect" |
-| 20 | Connected, all other cases: `lock` is `broken`, or a problem | "Connected to {place}" | 3.2 | the same | full, with ! while a notice shows (5.1) | "Disconnect" |
+| 20 | Connected, all other cases: `lock` is `broken`, or a problem | "Connected to {place}" | 3.2 | the same | full, with a dot while a notice shows (5.1) | "Disconnect" |
 
 A `connect` that waits for its answer counts as "connecting" with its new target at once, so rows 13 and 15 show directly after the click. An error in the answer brings the old row back and shows the notice 2 of 4.3.
 
@@ -492,7 +492,7 @@ Look: `glassPanel(cornerRadius: 12)`, symbol, text with five lines at most, one 
 - "Disconnect to Sign In" sends `disconnect`. It opens no page: one click must not open the lock and a browser together (DESIGN §2.3).
 - An error of a command that has another place (Settings, Account) shows there, not here.
 - **The error of a `connect` ends** (XP-5) at the next `connect`, `disconnect` or `set` that the service accepts, at a change of `phase` to `connecting` or `connected`, at a change of `online` or the login, or with "Dismiss". A change to `off` comes only from a command, and it can be the result of this error.
-- **"Dismiss" of notice 5** is valid until the next connect, or until the lock was `ok` again. The mark on the icon goes away too, and the arrows come back (XP-14). The red words in the route card and in the menu, and the second line, stay. Strict mode has no "Dismiss", because there the user asked for the block.
+- **"Dismiss" of notice 5** is valid until the next connect, or until the lock was `ok` again. The dot of the icon goes away too (XP-14). The red words in the route card and in the menu, and the second line, stay. Strict mode has no "Dismiss", because there the user asked for the block.
 - **Donation**: the first date is the first start plus 7 days. When the notice shows, the app stores the date plus 90 days at once, so a user who ignores it does not see it at each open (XP-18). It stays until the window closes. "Donate" opens the donation page and stores the date plus 365 days. "Remind Me in 3 Months" closes the notice.
 
 ## 4.4 Problems and fixes (EX-72 to EX-75)
@@ -552,11 +552,11 @@ A template image, 18 pt, constant width: the moon of the app icon. The label for
 | waxes: crescent, half, gibbous, one step each 0.5 s | connecting, changing, reconnecting |
 | wanes: the same in reverse | disconnecting |
 | full disc | connected. It says nothing about the lock (EX-35) |
-| full disc with an arrow up, down, or both, cut out | connected, and that direction has 10 kB/s or more (EX-37) |
-| ! in the ring, the crescent or the disc | the cases of "with !" in rows 2 to 16 of 3.1, and each time a notice 1, 2, 3 or 5 of 4.3 shows. It wins over the arrows |
+| a dot at the top right, with a gap between it and the moon | a problem: the cases of "with a dot" in rows 2 to 16 of 3.1, and each time a notice 1, 2, 3 or 5 of 4.3 shows |
 
 - With Reduce Motion: a still crescent in place of both movements. After 60 s of connecting, the crescent also stands still, so that a long wait costs nothing.
-- The app reads `traffic` each second only while connected, while the display is awake and while the user is at the screen. One loop gives the values to the icon, the menu and the window.
+- The icon has no other sign: no arrow, no letter and no number (E13). A moon with a dot stands still.
+- The app reads `traffic` each second only for the numbers of an open window: while connected, while the display is awake and while the user is at the screen.
 
 ## 5.2 Status menu
 
@@ -964,7 +964,7 @@ Empty for 0.4 s. Then a spinner, "Loading initial app status", and if the last w
 
 One column, 420 pt. It goes away by itself. It reads its values again when the window becomes active (DESIGN §8.6).
 
-1. Moon with !, title "No answer from the Ombra service". With `serviceFault`: "The Ombra service has a fault".
+1. Moon with a dot, title "No answer from the Ombra service". With `serviceFault`: "The Ombra service has a fault".
 2. One line about the internet, first match (SE-10). It never says more than the app knows: the word `pf` in `net.filter_state` can stay while `pf` is off (LG-1).
 
 | Condition | Text |
@@ -1854,8 +1854,8 @@ Rows with the verdict `later` or `dropped` are not in the list: EX-2, 3, 7, 25, 
 | EX-33 | 5.3, switch. 12.3, menu "VPN" |
 | EX-34 | 2.6, badge |
 | EX-35 | 5.1, shapes |
-| EX-36 | 5.1, !. 4.3, "Dismiss" of notice 5 |
-| EX-37 | 5.1, arrows |
+| EX-36 | 5.1, dot. 4.3, "Dismiss" of notice 5 |
+| EX-37 | dropped (E13) |
 | EX-38 | 5.1, label |
 | EX-39 | 5.2 item 1, 5.3 |
 | EX-40 | 3.1, short form, in 5.2 item 1 |
@@ -1972,7 +1972,7 @@ Rows with the verdict `later` or `dropped` are not in the list: EX-2, 3, 7, 25, 
 | EX-162 | 8.5, switch and its text |
 | EX-163 | 3.1 rows 13 to 15, second line |
 | EX-164 | 4.2, lock button and popover |
-| EX-165 | 4.3 notice 5. 5.1 !. 5.2 item 2 |
+| EX-165 | 4.3 notice 5. 5.1 dot. 5.2 item 2 |
 | EX-166 | 4.2, popover. 4.3 notice 6 in strict mode |
 | EX-167 | 4.4, `setupFailed` and `dnsFailed`. 3.2 second rule |
 | EX-168 | G2, `serviceFault` |

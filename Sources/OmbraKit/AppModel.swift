@@ -28,7 +28,7 @@ public final class AppModel {
 
     // MARK: What the app knows by itself
 
-    /// Rates, latency and session time (DESIGN §7.4.5). Nil: not connected, or nobody looks.
+    /// Rates, latency and session time (DESIGN §7.4.5). Nil: not connected, or no open window.
     public private(set) var traffic: Traffic?
     /// The error of the last `connect` or `disconnect`. `notice` shows it. It ends at the next `connect`, `disconnect` or `set`
     /// that the daemon accepts, when `phase` changes to another one than `off`, when `online` or the login changes, or with
@@ -234,9 +234,10 @@ public final class AppModel {
         if state?.account?.newAccount == true || paymentLoop != nil { Task.immediate { await reply(to: .refresh(.account)) } }
     }
 
-    /// The donation notice comes only in an open window, and goes with it.
+    /// The donation notice and the live numbers are only in an open window, and go with it.
     public func windowChanged(isOpen: Bool) {
         (isWindowOpen, isDonating) = (isOpen, false)
+        watchTraffic()
         guard isOpen else { return }
         open()
         refreshEmptyLists()
@@ -546,10 +547,10 @@ public final class AppModel {
         }
     }
 
-    /// The one loop for the icon and the window (DESIGN §7.4.5). It is no command of the user, so it is not in
-    /// `waiting`, which the views observe.
+    /// The loop for the numbers in the window (DESIGN §7.4.5). It is no command of the user, so it is not in `waiting`, which
+    /// the views observe.
     private func watchTraffic() {
-        let isNeeded = state?.phase == .connected && isAwake && isOnScreen
+        let isNeeded = state?.phase == .connected && isWindowOpen && isAwake && isOnScreen
         guard isNeeded != (trafficLoop != nil) else { return }
         trafficLoop?.cancel()
         (trafficLoop, traffic) = (nil, nil)

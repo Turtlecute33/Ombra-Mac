@@ -79,7 +79,7 @@ struct MoonView: View {
 }
 
 extension Wording {
-    /// Nil: the moon moves. A moon with a ! stands still.
+    /// Nil: the moon moves. A moon with a dot stands still.
     var stillShape: MoonIcon.Shape? {
         switch moon {
         case .ring: .ring

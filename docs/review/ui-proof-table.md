@@ -40,7 +40,7 @@ Sum: 179 rows. 178 have a proof, 1 is open: EX-187, the permission for notificat
 | EX-34 | Badge on "Account" | pictures `08-no-time-expired`, `account-expires-soon`; test `AccountTextTests.theBadgeCountsTheLastTenDays` |  |
 | EX-35 | Icon states | picture `icons`; test `AppDelegateTests.theIconHasTheShapeOfTheState` |  |
 | EX-36 | Icon for a problem | picture `icons`; tests `NoticeTests.eachCodeHasItsTextAndItsButtons`, `AppModelTests.theNoticeOfTheLockStaysClosedUntilTheLockWorksAgainOrTheNextConnect` |  |
-| EX-37 | Up and down activity in the icon, from 10 kB/s | picture `icons`; test `TrafficTests.theRateIsTheDifferenceOfTwoAnswers` |  |
+| EX-37 | Up and down activity in the icon, from 10 kB/s | Dropped on 2027-01-01 (DESIGN E13) |  |
 | EX-38 | Accessibility text of the icon | test `GatePageTests.theLabelOfTheIconIsTheShortFormAndTheBrokenLock` | |
 | EX-39 | The switch row | tests `MenuTests.eachStateHasItsRowsInTheOrderOfTheTable`, `MenuTests.withoutAStateTheMenuHasOnlyWhatWorks` |  |
 | EX-40 | Status line of the row | tests `MenuTests.eachStateHasItsRowsInTheOrderOfTheTable`, `WordingTests.eachMomentHasTheWordsOfTheFirstRowThatIsTrue` |  |

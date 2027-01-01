@@ -20,10 +20,8 @@ nonisolated struct MoonIcon: Equatable, Sendable {
     }
 
     var shape: Shape
-    /// The ! of a problem. It wins over the arrows.
+    /// The dot of a problem, as a small star next to the moon.
     var hasMark = false
-    /// Traffic in this direction. Only the full disc has space for the arrows.
-    var isUp = false, isDown = false
 
     /// The lit part of the moon in `disc`. The disc is the same when y goes up and when it goes down.
     static func lit(_ shape: Shape, in disc: CGRect) -> CGPath {
@@ -49,42 +47,25 @@ nonisolated struct MoonIcon: Equatable, Sendable {
         return image
     }
 
-    /// The sizes are for the 18 pt of the menu bar, where each edge of the mark is on a pixel.
+    /// The sizes are for the 18 pt of the menu bar.
     private func draw(in context: CGContext, bounds: CGRect) {
         context.translateBy(x: bounds.minX, y: bounds.minY)
         context.scaleBy(x: bounds.width / 18, y: bounds.height / 18)
         let disc = CGRect(x: 1, y: 1, width: 16, height: 16)
-        if shape == .full {
-            // The signs are holes. Even-odd makes them without a blend mode, which would also cut the menu bar.
-            context.addEllipse(in: disc)
-            if hasMark {
-                context.addRects(Self.mark(x: 8))
-            } else if isUp || isDown {
-                if isUp { context.addPath(Self.arrow(x: isDown ? 6 : 9, height: 1)) }
-                if isDown { context.addPath(Self.arrow(x: isUp ? 12 : 9, height: -1)) }
-            }
-            return context.fillPath(using: .evenOdd)
+        if hasMark {
+            let dot = CGRect(x: 12.5, y: 12.5, width: 5, height: 5)
+            context.fillEllipse(in: dot)
+            // The gap between the dot and the moon. A clip makes it without a blend mode, which would also cut the menu bar.
+            context.addRect(CGRect(x: 0, y: 0, width: 18, height: 18))
+            context.addEllipse(in: dot.insetBy(dx: -1.5, dy: -1.5))
+            context.clip(using: .evenOdd)
         }
+        if shape == .full { return context.fillEllipse(in: disc) }
         context.setLineWidth(1.5)
         context.strokeEllipse(in: disc.insetBy(dx: 0.75, dy: 0.75))
         if shape != .ring {
             context.addPath(Self.lit(shape, in: disc))
             context.fillPath()
         }
-        // In the middle of the free part of the disc.
-        if hasMark { context.fill(Self.mark(x: shape == .ring ? 8 : 9.5)) }
-    }
-
-    private static func mark(x: CGFloat) -> [CGRect] {
-        [CGRect(x: x, y: 8, width: 2, height: 5.5), CGRect(x: x, y: 4.5, width: 2, height: 2)]
-    }
-
-    /// `height` 1 points up, -1 points down.
-    private static func arrow(x: CGFloat, height: CGFloat) -> CGPath {
-        let path = CGMutablePath()
-        path.addLines(between: [(0, 5), (2.5, 1.5), (1, 1.5), (1, -5), (-1, -5), (-1, 1.5), (-2.5, 1.5)]
-            .map { CGPoint(x: x + $0, y: 9 + height * $1) })
-        path.closeSubpath()
-        return path
     }
 }

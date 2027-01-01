@@ -279,7 +279,7 @@ import Testing
         app.disconnect()
         #expect(app.wording.stillShape == nil)
         await answer(.disconnect)
-        // A ! stands still, also while the VPN connects.
+        // A moon with a dot stands still, also while the VPN connects.
         await push(.sample("connecting") { $0.problem = .udpBlocked })
         await clock.advance(by: .seconds(6))
         #expect(app.wording.stillShape == .crescent && app.wording.hasMark)

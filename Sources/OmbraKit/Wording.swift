@@ -9,7 +9,7 @@ public nonisolated struct Wording: Equatable, Sendable {
     /// For all places other than the page Connection.
     public var short: String
     public var moon: Moon
-    /// The ! in the moon.
+    /// The dot next to the moon: a problem.
     public var hasMark = false
     /// The colour of the moon. The headline has it too, but not orange (UI 3.3).
     public var tone = Tone.normal

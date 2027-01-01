@@ -55,7 +55,7 @@ Before: disconnect and quit the official Obscura app, and turn off its on-demand
 
    ```zsh
    SIGNED=0 scripts/build.zsh                           # prints the SHA-256 of the package
-   scripts/install.zsh build/Ombra-0.1.1.pkg "$(shasum -a 256 build/Ombra-0.1.1.pkg | cut -d' ' -f1)"
+   scripts/install.zsh build/Ombra-0.1.2.pkg "$(shasum -a 256 build/Ombra-0.1.2.pkg | cut -d' ' -f1)"
    open -a Ombra
    ```
 
@@ -354,7 +354,7 @@ The second package needs a higher `CFBundleVersion` in `Resources/Info.plist`. D
 
    ```zsh
    sudo mkdir /Applications/Ombra.localized
-   scripts/install.zsh build/Ombra-0.1.1.pkg "$(shasum -a 256 build/Ombra-0.1.1.pkg | cut -d' ' -f1)"     # the install must fail
+   scripts/install.zsh build/Ombra-0.1.2.pkg "$(shasum -a 256 build/Ombra-0.1.2.pkg | cut -d' ' -f1)"     # the install must fail
    sudo rmdir /Applications/Ombra.localized
    ```
 
@@ -552,7 +552,7 @@ Use the signed app. The owner makes the identity one time and keeps a backup of 
 ```zsh
 scripts/make-signing-identity.zsh
 SIGNED=1 scripts/build.zsh
-scripts/install.zsh build/Ombra-0.1.1.pkg "$(shasum -a 256 build/Ombra-0.1.1.pkg | cut -d' ' -f1)"
+scripts/install.zsh build/Ombra-0.1.2.pkg "$(shasum -a 256 build/Ombra-0.1.2.pkg | cut -d' ' -f1)"
 ```
 
 1. Account: "Show", "Copy", "Manage Payments". Cancel one prompt. Show the number, then click another app.

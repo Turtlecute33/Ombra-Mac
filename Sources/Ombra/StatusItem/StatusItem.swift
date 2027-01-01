@@ -21,7 +21,7 @@ final class StatusItem {
         self.app = app
         menu = StatusMenu(app: app, navigator: navigator, open: open, quit: quit)
         item.menu = menu.menu
-        Task { for await _ in Observations({ (app.wording, app.traffic, app.state?.lock) }) { show() } }
+        Task { for await _ in Observations({ (app.wording, app.state?.lock) }) { show() } }
     }
 
     private func show() {
@@ -38,8 +38,7 @@ final class StatusItem {
                 })
             }
         }
-        let icon = MoonIcon(shape: wording.stillShape ?? moving, hasMark: wording.hasMark,
-                            isUp: app.traffic?.isUpActive == true, isDown: app.traffic?.isDownActive == true)
+        let icon = MoonIcon(shape: wording.stillShape ?? moving, hasMark: wording.hasMark)
         let new = Look(icon: icon, label: wording.iconLabel(LockText(app.state)))
         guard new != look else { return }
         look = new

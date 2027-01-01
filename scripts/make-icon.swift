@@ -78,9 +78,8 @@ import AppKit
 
     /// All shapes of UI 5.1.
     static let shapes: [(name: String, icon: MoonIcon)] = MoonIcon.Shape.allCases.map { ("\($0)", MoonIcon(shape: $0)) } + [
-        ("ring, !", MoonIcon(shape: .ring, hasMark: true)), ("crescent, !", MoonIcon(shape: .crescent, hasMark: true)),
-        ("full, !", MoonIcon(shape: .full, hasMark: true)), ("up", MoonIcon(shape: .full, isUp: true)),
-        ("down", MoonIcon(shape: .full, isDown: true)), ("both", MoonIcon(shape: .full, isUp: true, isDown: true)),
+        ("ring, dot", MoonIcon(shape: .ring, hasMark: true)), ("crescent, dot", MoonIcon(shape: .crescent, hasMark: true)),
+        ("full, dot", MoonIcon(shape: .full, hasMark: true)),
     ]
 
     /// Above: the app icon in four sizes. Below: each shape large, and in the size of the menu bar with two pixels for a point.

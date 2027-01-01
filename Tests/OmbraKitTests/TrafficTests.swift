@@ -11,12 +11,11 @@ import Testing
         let first = Self.answer(1000, up: 100, down: 5000)
         let start = try #require(Traffic(first, after: nil))
         // A dash until a rate exists.
-        #expect(start.up == nil && start.down == nil && !start.isUpActive && !start.isDownActive)
+        #expect(start.up == nil && start.down == nil)
         #expect(start.latency == "28 ms" && start.session == "00:00:01")
         let next = try #require(Traffic(Self.answer(3000, up: 20_098, down: 2_405_000, latency: nil), after: first))
-        #expect(next.up == "9.9 KB/s" && !next.isUpActive && next.down == "1.2 MB/s" && next.isDownActive)
+        #expect(next.up == "9.9 KB/s" && next.down == "1.2 MB/s")
         #expect(next.latency == nil && next.session == "00:00:03")
-        #expect(Traffic(Self.answer(2000, up: 10_100), after: first)?.isUpActive == true)
     }
 
     @Test func anotherConnectionOrAStoppedClockGivesZero() {
@@ -24,7 +23,7 @@ import Testing
         for new in [Self.answer(6000, up: 90_000, down: 90_000, connection: "b"), Self.answer(5000, up: 90_000, down: 90_000),
                     Self.answer(4000, up: 90_000, down: 90_000), Self.answer(6000, up: 1, down: 1)] {
             let traffic = Traffic(new, after: old)
-            #expect(traffic?.up == "0.0 B/s" && traffic?.down == "0.0 B/s" && traffic?.isDownActive == false)
+            #expect(traffic?.up == "0.0 B/s" && traffic?.down == "0.0 B/s")
         }
     }
 

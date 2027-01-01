@@ -29,6 +29,8 @@ log is only for the user who logged in, a Connect does not wait for the drive, a
 the patches P65 (no probes at a wake after a long sleep, PF-38), Q5 (padding of a loss probe) and P64 (the limit of the window on a
 link whose rate changes, PF-36). P64 is behind the cargo feature `delay-cap-dips` and off, as C2: it makes the ping during an upload
 much shorter on a link with dips, and costs rate on a link with much jitter. Do not turn it on before its owner test (T11).
+Build 11 (2027-01-01) has the icon in the menu bar without arrows (E13, DESIGN §16.8): the shape of the moon is the state,
+and a small dot is a problem. Do not go back to arrows or to a !. The app asks for `traffic` only while its window is open.
 
 **First install: 2026-12-25, by the owner.** An agent looked at this Mac the same day, with calls that only read: the daemon ran
 under launchd without an exit, the tunnel had the default routes for IPv4 and IPv6, our DNS service was the primary service, and
@@ -41,7 +43,10 @@ these tests have no results.
 
 **Second release: 0.1.1 (build 10), 2026-12-27.** The owner ordered it after the reviews of DESIGN §16.7, again before the "Must"
 tests, and its notes say so too. The owner ordered an agent to run `scripts/release.zsh` for it. The script signs with the identity
-of the owner, so macOS asks the owner for the keychain at that moment. The next release needs the "Must" tests.
+of the owner, so macOS asks the owner for the keychain at that moment.
+
+**Third release: 0.1.2 (build 11), 2027-01-01.** The owner ordered it for the new icon, again before the "Must" tests, and its notes
+say so too. An agent ran `scripts/release.zsh` by this order. The next release needs the "Must" tests.
 
 **The UI was made new on 2026-12-25** (E10, E11, UI part 0). The owner refused the first try of that day, so do not go back to
 a small window, a route in one line, or info buttons.
@@ -73,7 +78,7 @@ for each country with its cities below it. Do not go back to one row for each ci
 - **The Ombra style, and no new toolbar item** (UI 0.1, 0.2). A page is a column of cards from `UI/Cards.swift`, as in Ombra
   Android. A part with more than one control is one row in an overview, and its controls and their texts are on a page behind
   it. The toolbar has the four tabs and the main action, and `test.zsh` checks it: one more item moves the tabs or takes them out
-  of the toolbar. The status menu has no live numbers (E11).
+  of the toolbar. The status menu has no live numbers (E11), and the icon has only the moon and the dot (E13).
 - The account number leaves the daemon only in the reply to `accountNumber`. It is never in a state, a push or a log line (§5.10).
 - Each text and each tooltip is in `OmbraKit` (§8.1, N19). A view has no text of its own and no condition on `phase`: it shows what the kit gives (§8.4).
 - Each fix, web page and dialog goes through `Navigator` (§8.2).
