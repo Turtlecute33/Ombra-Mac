@@ -56,11 +56,11 @@ import Testing
         let hello: DaemonMessage = try Fixture.decode("replies", "hello")
         client.answer(hello)
         await settle()
-        #expect(app.service == .running && app.state == hello.state && app.version == "0.1.2" && app.lastWanted)
+        #expect(app.service == .running && app.state == hello.state && app.version == "0.1.3" && app.lastWanted)
         #expect(app.exits == hello.exits && app.relays == hello.relays)
         #expect(app.wording.second == "Traffic is protected." && app.wording.page == .main)
         await push(.sample("off"))
-        #expect(app.wording.headline == "Not connected" && !app.lastWanted && app.version == "0.1.2" && app.exits == hello.exits)
+        #expect(app.wording.headline == "Not connected" && !app.lastWanted && app.version == "0.1.3" && app.exits == hello.exits)
         client.push(try Fixture.decode("pushes", "noExits"))
         await settle()
         #expect(app.exits.isEmpty && app.relays == hello.relays && app.state == .sample("off"))
@@ -153,7 +153,7 @@ import Testing
         client.answer(try Fixture.decode("replies", "log"), to: .log)
         #expect(await number == testAccount)
         #expect(await trial && client.sent.contains(.log(detailed: true)))
-        #expect(await log == "ombrad 0.1.2\nphase off\n")
+        #expect(await log == "ombrad 0.1.3\nphase off\n")
     }
 
     @Test func withoutASessionNothingIsSentAndNothingIsASuccess() async {

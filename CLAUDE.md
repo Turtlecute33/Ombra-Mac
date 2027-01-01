@@ -19,7 +19,7 @@ one window and a status menu (`Sources/`). Obscura does not make it and does not
 
 The build round wrote the full scope: daemon, app, package and texts (DESIGN §16). Four code reviews found 48 defects
 (`docs/review/code-*.md`), and all are fixed. `scripts/test.zsh` passes its 23 checks. While the VPN of an installed Ombra is on, it
-does not run three Rust tests that need a network that is not ours, and its line says so. The core is the submodule `core/` at `4209ff7`.
+does not run three Rust tests that need a network that is not ours, and its line says so. The core is the submodule `core/` at `1fd722f`.
 The core patch C1 (post-quantum relay handshake) is on in `daemon/Cargo.toml`; its owner test T13 is open. C2 (connected QUIC socket) is
 off, because the ping during an upload on Wi-Fi was worse with it (PF-32). The root probe is deleted (N11).
 Since build 9 (2026-12-26, not released) the reader sets the limit of waiting `utun` packets by the rate of a full tunnel, and the core
@@ -31,6 +31,9 @@ link whose rate changes, PF-36). P64 is behind the cargo feature `delay-cap-dips
 much shorter on a link with dips, and costs rate on a link with much jitter. Do not turn it on before its owner test (T11).
 Build 11 (2027-01-01) has the icon in the menu bar without arrows (E13, DESIGN §16.8): the shape of the moon is the state,
 and a small dot is a problem. Do not go back to arrows or to a !. The app asks for `traffic` only while its window is open.
+Build 12 (2027-01-02) has the core at `1fd722f`: the QUIC socket has the address of its interface and no peer (core patch P74, DESIGN
+§16.9), which took 17 to 45 % of the instructions of the client thread in the LAN lab. Do not go back to 0.0.0.0, and do not turn C2
+on in its place. The test packet "own packets" of the lock uses the same kind of socket (`sys/pf.rs` `send`): keep the two equal.
 
 **First install: 2026-12-25, by the owner.** An agent looked at this Mac the same day, with calls that only read: the daemon ran
 under launchd without an exit, the tunnel had the default routes for IPv4 and IPv6, our DNS service was the primary service, and
@@ -46,7 +49,11 @@ tests, and its notes say so too. The owner ordered an agent to run `scripts/rele
 of the owner, so macOS asks the owner for the keychain at that moment.
 
 **Third release: 0.1.2 (build 11), 2027-01-01.** The owner ordered it for the new icon, again before the "Must" tests, and its notes
-say so too. An agent ran `scripts/release.zsh` by this order. The next release needs the "Must" tests.
+say so too. An agent ran `scripts/release.zsh` by this order.
+
+**Fourth release: 0.1.3 (build 12), 2027-01-02.** The owner ordered it for the results of a performance pass (DESIGN §16.9), again
+before the "Must" tests, and its notes say so too. An agent ran `scripts/release.zsh` by this order. The next release needs the
+"Must" tests.
 
 **The UI was made new on 2026-12-25** (E10, E11, UI part 0). The owner refused the first try of that day, so do not go back to
 a small window, a route in one line, or info buttons.
@@ -127,3 +134,5 @@ in the Ombra repo, of which `core/` is a submodule: `~/Documents/Github/android/
 
 On a Mac the labs have the behaviour of Ombra Mac. They have no utun and no `pf`, so a lab result does not close a test of
 `docs/LIVE-TESTS.md`. Only a change with the word "clear" counts (5 or more rounds). Write numbers as estimates.
+At a fixed rate the test number is the instructions for each byte (`client_instr_per_byte`), not the CPU time: the thread moves
+between the two core types, and its CPU time can go up while its energy goes down (`measure.md` of the Ombra repo, section 7).

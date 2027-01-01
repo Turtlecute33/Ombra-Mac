@@ -9,7 +9,7 @@
 use crate::{
     control::Event,
     machine::Link,
-    sys::utun::{MAX_PENDING, Read, keep, read, set_pending, write},
+    sys::utun::{MAX_PENDING, Read, keep, read, set_pending, would_block, write},
 };
 use bytes::Bytes;
 use obscuravpn_client::{
@@ -256,16 +256,21 @@ impl<T: Packets> Reader<T> {
     ///
     /// Each look takes the sender of now, and nothing of it stays here between two looks. So a tunnel that ends or changes ends
     /// the wait, and the wait never keeps a tunnel open.
-    async fn room(&self) -> (usize, bool) {
+    /// `None`: the previous batch took the last packet before it could see an empty device. Wait for a new packet.
+    async fn room(&self) -> Option<(usize, bool)> {
         let mut looks = 0_u32;
         loop {
             let sender = lock(&self.bridge.sender).clone();
             match sender.map_or(usize::MAX, |sender| sender.room()) {
                 0 => {
                     looks = looks.saturating_add(1);
+                    // Check once at the start of the long waits. A queued packet stays in the device.
+                    if looks == QUICK_CHECKS + 1 && would_block(self.device.as_fd()) {
+                        return None;
+                    }
                     sleep(if looks <= QUICK_CHECKS { ROOM_CHECK } else { SLOW_ROOM_CHECK }).await;
                 }
-                room => return (room, looks > 0),
+                room => return Some((room, looks > 0)),
             }
         }
     }
@@ -278,12 +283,18 @@ impl<T: Packets> Reader<T> {
         let mut packets = PacketBuffer::default();
         // `None` after a device that refused a limit: it keeps the one that it has.
         let mut pending = Some(Pending::new(Instant::now()));
+        // A look found no room, and the reader then waited for a packet: the next batch tells `Pending` about it.
+        let mut had_no_room = false;
         loop {
             let mut ready = match self.device.readable().await {
                 Ok(ready) => ready,
                 Err(error) => return error,
             };
-            let (mut room, waited) = self.room().await;
+            let Some((mut room, waited)) = self.room().await else {
+                ready.clear_ready();
+                had_no_room = true;
+                continue;
+            };
             let (mut kept, mut foreign, mut empty, mut end) = (0, 0, false, None);
             for _ in 0..BATCH {
                 let Some(buffer) = packets.buffer().filter(|_| room > 0) else { break };
@@ -321,7 +332,8 @@ impl<T: Packets> Reader<T> {
             if let Some(error) = end {
                 return error;
             }
-            let limit = pending.as_mut().and_then(|pending| pending.batch(kept, waited || room == 0, Instant::now()));
+            let full = waited || room == 0 || std::mem::take(&mut had_no_room);
+            let limit = pending.as_mut().and_then(|pending| pending.batch(kept, full, Instant::now()));
             if let Some(Err(error)) = limit.map(|limit| set_pending(self.device.as_fd(), limit)) {
                 tracing::warn!(step = "UTUN_OPT_MAX_PENDING_PACKETS", code = error.raw_os_error().unwrap_or(0), "failed");
                 pending = None;
@@ -563,6 +575,43 @@ mod tests {
         tunnel.set_room(Some(26));
         sleep(ROOM_CHECK).await;
         assert_eq!(tunnel.packets(), [packet(V4, 0), packet(V4, 1), packet(V4, 2)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_batch_that_took_the_last_packet_stops_the_timer_and_the_next_packet_wakes_the_reader() {
+        #[derive(Clone)]
+        struct One(Batches);
+
+        impl Packets for One {
+            fn room(&self) -> usize {
+                self.0.room()
+            }
+
+            fn send<'a>(&self, packets: impl Iterator<Item = &'a [u8]>) {
+                self.0.set_room(Some(0));
+                self.0.send(packets);
+            }
+        }
+
+        let (events, _received) = mpsc::unbounded_channel();
+        let (_bridge, mut tun) = Bridge::new(events);
+        let ((device, kernel), tunnel) = (pair(), Batches::default());
+        tunnel.set_room(Some(26));
+        tun.attach(device, V4, V6, &One(tunnel.clone())).unwrap();
+        arrives(&kernel, &packet(V4, 1));
+        // The last packet took all the room. There was no read that could clear readiness.
+        sleep(Duration::from_millis(50)).await;
+        assert_eq!(tunnel.packets(), [packet(V4, 1)]);
+        tunnel.waits();
+        sleep(Duration::from_secs(2)).await;
+        assert!(lock(&tunnel.2).is_empty());
+        arrives(&kernel, &packet(V4, 2));
+        sleep(Duration::from_millis(50)).await;
+        assert!(tunnel.waits().len() > 8);
+        assert_eq!(tunnel.packets(), [packet(V4, 1)]);
+        tunnel.set_room(Some(26));
+        sleep(SLOW_ROOM_CHECK).await;
+        assert_eq!(tunnel.packets(), [packet(V4, 1), packet(V4, 2)]);
     }
 
     /// The limit after a period of 100 ms in which the tunnel took `packets`.

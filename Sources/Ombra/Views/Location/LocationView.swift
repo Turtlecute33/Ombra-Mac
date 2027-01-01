@@ -44,7 +44,7 @@ struct LocationView: View {
                                     chosen: chosen(isRunning: running != nil), isCurrent: app.currentTest,
                                     permits: app.permits(on: .exit), search: query, open: open)
             // The first row is Quick Connect. The last choice has its check mark in the list, so it has no part of its own.
-            return (query.isEmpty ? [rows.part("", [.any]), rows.part(Texts.pinned, app.pins)] : []) + rows.continents
+            return (query.isEmpty ? [rows.part("", [.any]), rows.part(Texts.pinned, rows.pins)] : []) + rows.continents
         }
         let rows = LocationRows(hosts: app.relays, pins: state.settings.pinnedRelays.map(Place.one), inUse: app.tunnel?.relay,
                                 chosen: state.settings.entry, permits: app.permits(on: .entry), search: query, open: open)
@@ -74,7 +74,7 @@ struct LocationView: View {
                             .listRowBackground(Color.ombraWindow)
                             .selectionDisabled()
                     }
-                    ForEach(Array(part.rows.enumerated()), id: \.element.id) { index, row in
+                    ForEach(part.rows.enumerated(), id: \.element.id) { index, row in
                         LocationRowView(row: row, side: navigator.side, inUse: inUse, isSelected: row.id == selection,
                                         isEnabled: isEnabled, choose: { choose(row) }, toggle: { toggle(row) }, pin: { pin(row) })
                             .listRowSeparator(.hidden)

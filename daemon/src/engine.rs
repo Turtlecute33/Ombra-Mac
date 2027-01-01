@@ -13,8 +13,8 @@ use crate::{
     control::{Event, Events},
     machine::Sys,
     protocol::{
-        Account, AccountNumber, BlockLists, City, Code, DnsMode, Hosting, Phase, Place, Relay, Server, Settings, State, Traffic, Transport,
-        Tunnel,
+        Account, AccountNumber, BlockLists, City, Code, DnsMode, Host, Hosting, Phase, Place, Relay, Server, Settings, State, Traffic,
+        Transport, Tunnel,
     },
 };
 use obscuravpn_api::{
@@ -70,8 +70,14 @@ pub trait Core {
     fn view(&self) -> CoreView;
 
     /// The exits and the relays that the core has now, one entry for each server. An empty list: the core has none yet. It does
-    /// not ask the service, `Call::Lists` does. `Control` calls it for `hello`, after `Event::ListsChanged`, and to check a place.
+    /// not ask the service, `Call::Lists` does. `Control` calls it for `hello`, after `Event::ListsChanged`, and to check a change of the entry or the hosting rules.
     fn lists(&self) -> (Vec<Server>, Vec<Relay>);
+
+    /// For a connect or an exit pin. Without an exit list each place is good.
+    fn knows_exit(&self, place: &Place) -> bool;
+
+    /// A relay pin needs a relay in the list.
+    fn has_relay(&self, id: &str) -> bool;
 
     /// Gives the core its part of the settings, in this order: padding, small MTU, block lists, SNI host, key age (DESIGN
     /// §5.3.3). In the DNS modes `custom` and `system`, all block lists are off in the core. An empty SNI host is `None` there.
@@ -254,19 +260,34 @@ pub struct Own {
 
 /// Makes the state for the app from all parts of the daemon. It is the only function that makes a `State` (DESIGN §4.4, §7.4.3). `core`
 /// is `None` in recovery mode.
-pub fn view(on: bool, core: Option<&CoreView>, sys: &Sys, net: &Net, own: &Own) -> State {
+pub fn view(on: bool, core: Option<CoreView>, sys: &Sys, net: &Net, own: Own) -> State {
+    // Control made these values for this state. Move their lists and strings into it.
+    let has_core = core.is_some();
+    let (status, last, last_chosen, pins, account) = match core {
+        Some(core) => {
+            let account = Account {
+                logged_in: core.logged_in,
+                mine: core.logged_in && own.mine,
+                new_account: core.new_account,
+                ..core.account.unwrap_or_default()
+            };
+            (core.tunnel, core.last, core.last_chosen, core.pins, Some(account))
+        }
+        None => (CoreTunnel::Off, Place::Any, None, Vec::new(), None),
+    };
     let (mut tunnel, mut error, mut reconnecting, mut no_device) = (None, None, false, false);
-    match core.map(|core| &core.tunnel).filter(|_| on) {
+    match status {
+        CoreTunnel::Off => {}
+        _ if !on => {}
         // The core does not see a dead device, and it does not know that strict rules stop the VPN (DESIGN §5.3.5, §5.7.6).
-        Some(CoreTunnel::Connected(_)) if !sys.device => no_device = true,
-        Some(CoreTunnel::Connected(_)) if sys.blocked => {}
-        Some(CoreTunnel::Connected(connected)) => tunnel = Some(Tunnel::clone(connected)),
-        Some(CoreTunnel::Connecting { error: last, reconnecting: again }) => (error, reconnecting) = (*last, *again),
-        Some(CoreTunnel::Off) | None => {}
+        CoreTunnel::Connected(_) if !sys.device => no_device = true,
+        CoreTunnel::Connected(_) if sys.blocked => {}
+        CoreTunnel::Connected(connected) => tunnel = Some(*connected),
+        CoreTunnel::Connecting { error: last, reconnecting: again } => (error, reconnecting) = (last, again),
     }
     // In the phase `off` the other codes name a connection that does not exist (AP-8).
     let problems = [
-        (core.is_none(), Code::ServiceFault),
+        (!has_core, Code::ServiceFault),
         (sys.unlock_failed, Code::UnlockFailed),
         (on && sys.blocked, Code::LockFailed),
         (on && net.other_vpn, Code::OtherVpn),
@@ -285,18 +306,13 @@ pub fn view(on: bool, core: Option<&CoreView>, sys: &Sys, net: &Net, own: &Own) 
         old_flows: sys.old_flows,
         // The smallest code is the most important one.
         problem: problems.into_iter().filter_map(|(is_true, code)| is_true.then_some(code)).chain(error).min(),
-        target: core.filter(|_| on).map(|_| own.exit.clone()),
+        target: (on && has_core).then_some(own.exit),
         tunnel,
-        last: core.map(|core| core.last.clone()).unwrap_or_default(),
-        last_chosen: core.and_then(|core| core.last_chosen.clone()),
-        pins: core.map(|core| core.pins.clone()).unwrap_or_default(),
-        settings: own.settings.clone(),
-        account: core.map(|core| Account {
-            logged_in: core.logged_in,
-            mine: core.logged_in && own.mine,
-            new_account: core.new_account,
-            ..core.account.unwrap_or_default()
-        }),
+        last,
+        last_chosen,
+        pins,
+        settings: own.settings,
+        account,
     }
 }
 
@@ -358,6 +374,19 @@ impl Core for Engine {
             exits.map(|list| list.value.exits.iter().map(server).collect()).unwrap_or_default(),
             relays.map(|list| list.value.iter().map(relay).collect()).unwrap_or_default(),
         )
+    }
+
+    fn knows_exit(&self, place: &Place) -> bool {
+        // Use the current list even when the event about it still waits in Control.
+        *place == Place::Any
+            || self.state.get_cached_exit_list().is_none_or(|list| {
+                let exits = &list.value.exits;
+                exits.is_empty() || place.is_in(exits)
+            })
+    }
+
+    fn has_relay(&self, id: &str) -> bool {
+        self.state.get_cached_relay_list().is_some_and(|list| list.value.iter().any(|relay| relay.id == id))
     }
 
     fn settings(&self, settings: &Settings) {
@@ -644,6 +673,19 @@ fn place(exit: &ExitSelector) -> Place {
     }
 }
 
+/// The same check as for a Server, without a copy of the list or a lookup of each hosting provider.
+impl Host for OneExit {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn country(&self) -> &str {
+        &self.city_code.country_code.0
+    }
+    fn city(&self) -> &str {
+        &self.city_code.city_code
+    }
+}
+
 fn server(exit: &OneExit) -> Server {
     Server {
         id: exit.id.clone(),
@@ -771,7 +813,7 @@ mod tests {
 
     impl Parts {
         fn view(&self) -> State {
-            view(self.on, self.core.as_ref(), &self.sys, &self.net, &self.own)
+            view(self.on, self.core.clone(), &self.sys, &self.net, self.own.clone())
         }
 
         /// The parts of a daemon that connects and has no problem.
@@ -1218,7 +1260,7 @@ mod tests {
             let mut look = |daemon: &Daemon| {
                 let core = daemon.engine.view();
                 let own = Own { settings: Settings::default(), exit: core.exit.clone(), mine: true };
-                let state = view(true, Some(&core), &Sys::default(), &Net::default(), &own);
+                let state = view(true, Some(core.clone()), &Sys::default(), &Net::default(), own);
                 texts.extend([format!("{core:?} {state:?} {:?} {:?}", daemon.engine.number(), daemon.engine.lists()), to_json(&state)]);
                 core
             };
@@ -1552,7 +1594,7 @@ mod tests {
         for (text, uses) in [
             (include_str!("engine.rs"), vec![]),
             (include_str!("account.rs"), vec![]),
-            (include_str!("bridge.rs"), vec!["sys::utun::{MAX_PENDING, Read, keep, read, set_pending, write},"]),
+            (include_str!("bridge.rs"), vec!["sys::utun::{MAX_PENDING, Read, keep, read, set_pending, would_block, write},"]),
         ] {
             let product = text.split("#[cfg(test)]").next().unwrap().lines().map(str::trim);
             let lines: Vec<_> = product.filter(|line| !line.starts_with("//") && line.contains("sys::")).collect();

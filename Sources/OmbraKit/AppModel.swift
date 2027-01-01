@@ -85,6 +85,7 @@ public final class AppModel {
     /// The most important command without an answer. After the answer, `connect` and `disconnect` stay until the state agrees.
     /// The poll of `traffic` is not a command of the user.
     public var pending: Command? {
+        guard !waiting.isEmpty else { return nil }
         let commands = Set(waiting.values.map(\.cmd))
         return [.disconnect, .connect, .login, .createAccount, .logout, .deleteAccount, .endNewAccount, .set, .pin, .rotateKey,
                 .refresh, .trial, .accountNumber, .log].first(where: commands.contains)
@@ -154,7 +155,7 @@ public final class AppModel {
             return nil
         }
         let rules = state.settings.hosting
-        return Places.next(after: id, in: exits.filter { $0.id == id || rules.canUse($0.hosting, on: .exit, with: entries) })
+        return Places.next(after: id, in: exits) { rules.canUse($0.hosting, on: .exit, with: entries) }
     }
 
     /// The last used choice. If the hosting rules do not allow it with the chosen entry relay: the nearest place that they
@@ -166,6 +167,9 @@ public final class AppModel {
     }
 
     // MARK: The hosting rules (EX-203)
+
+    /// The warning in the overview of Settings, independent of the two chosen places.
+    public var isHostingBlocked: Bool { state?.settings.hosting.blocksAll(in: lists) == true }
 
     /// The part of Settings. Nil: no state.
     public var hosting: HostingPage? { route.map { HostingPage($0, in: lists) } }

@@ -33,6 +33,15 @@ public nonisolated extension DaemonState.Hosting {
         isGood(entry, on: .entry) && isGood(exit, on: .exit) && (!different || (entry != nil && exit != nil && entry != exit))
     }
 
+    /// The overview has no switches and needs only this answer, for all places.
+    internal func blocksAll(in lists: HostLists) -> Bool {
+        RouteChoice(exit: .any, entry: .any, rules: self).isBlocked(in: lists)
+    }
+
+    fileprivate func hasPair(entries: Set<String?>, exits: Set<String?>) -> Bool {
+        entries.contains { entry in exits.contains { allows(entry: entry, exit: $0) } }
+    }
+
     /// A server of this company can be a part of a route with some server of the other list. `others`: the companies of that
     /// list. Without them, only the rule of this hop counts, and `different` needs a known company.
     internal func canUse(_ company: String?, on side: Side, with others: Set<String?>) -> Bool {
@@ -81,8 +90,7 @@ nonisolated struct RouteChoice: Equatable, Sendable {
     }
 
     func hasRoute(in lists: HostLists) -> Bool {
-        let exits = exit.companies(in: lists.exits)
-        return entry.companies(in: lists.relays).contains { entry in exits.contains { rules.allows(entry: entry, exit: $0) } }
+        rules.hasPair(entries: entry.companies(in: lists.relays), exits: exit.companies(in: lists.exits))
     }
 
     /// This choice with the smallest change of the places that gives a route. Nil: no change helps. The rules stay, and so
@@ -131,8 +139,11 @@ nonisolated extension Place {
     /// Of the hosts of this place. A place that left the list counts as `any`: it has the problem `unknownExit`, and it must
     /// not look like a clash of the rules.
     func companies(in hosts: [some Host]) -> Set<String?> {
-        let found = hosts.filter(contains)
-        return Set((found.isEmpty ? hosts : found).map(\.hosting))
+        if self != .any {
+            let found = Set(hosts.lazy.filter(contains).map(\.hosting))
+            if !found.isEmpty { return found }
+        }
+        return Set(hosts.lazy.map(\.hosting))
     }
 
     fileprivate func steps(in hosts: [some Host]) -> [Place?] {
@@ -208,10 +219,13 @@ public nonisolated struct HostingPage: Equatable, Sendable {
     init(_ route: RouteChoice, in lists: HostLists) {
         let rules = route.rules
         let hasLists = !lists.exits.isEmpty && !lists.relays.isEmpty
-        let isBlocked = RouteChoice(exit: .any, entry: .any, rules: rules).isBlocked(in: lists)
+        let isBlocked = rules.blocksAll(in: lists)
+        // Each switch starts with the same two places. Only a rule without a pair can need a move.
+        let entries = route.entry.companies(in: lists.relays)
+        let exits = route.exit.companies(in: lists.exits)
         /// `needed`: why it is locked. It is not the reason without the lists, or without any route.
         func item(_ title: String, isOn: Bool, _ new: DaemonState.Hosting, _ detail: String?, needed: String) -> Switch {
-            let effect = route.effect(of: .rules(new), in: lists)
+            let effect: RouteEffect = new.hasPair(entries: entries, exits: exits) ? .free : route.effect(of: .rules(new), in: lists)
             let isLast = effect == .locked && hasLists && !isBlocked
             return Switch(title: title, detail: isLast ? needed : detail, isReason: isLast, isOn: isOn, rules: new, effect: effect)
         }

@@ -242,6 +242,15 @@ pub fn read<'a>(device: BorrowedFd<'_>, buffer: &'a mut [u8]) -> io::Result<Read
     }
 }
 
+/// Only a read that would block lets the reader clear its readiness. A packet, even an empty one, stays in the socket.
+/// If the device refuses the check, the reader keeps its timer.
+pub fn would_block(device: BorrowedFd<'_>) -> bool {
+    let mut byte = 0_u8;
+    // SAFETY: the kernel writes at most one byte to the variable during the call. The socket is nonblocking.
+    let count = unsafe { libc::recv(device.as_raw_fd(), (&raw mut byte).cast(), 1, libc::MSG_PEEK) };
+    count < 0 && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
+}
+
 /// The errors that do not end the reader.
 fn no_packet(error: io::Error) -> io::Result<Read<'static>> {
     match error.raw_os_error() {
@@ -293,6 +302,22 @@ mod tests {
 
     const V4: Ipv4Addr = Ipv4Addr::new(10, 75, 76, 77);
     const V6: Ipv6Addr = Ipv6Addr::new(0xfc00, 0xbbbb, 0xbbbb, 0xbb01, 0, 0, 0xc, 0x4c4d);
+
+    #[test]
+    fn the_check_keeps_each_datagram_and_only_an_empty_queue_would_block() {
+        let (device, kernel) = UnixDatagram::pair().unwrap();
+        device.set_nonblocking(true).unwrap();
+        assert!(would_block(device.as_fd()));
+        kernel.send(&[7; 1424]).unwrap();
+        kernel.send(&[]).unwrap();
+        let mut data = [0; 1424];
+        for size in [1424, 0] {
+            assert!(!would_block(device.as_fd()));
+            assert_eq!(device.recv(&mut data).unwrap(), size);
+            assert_eq!(data, [7; 1424]);
+        }
+        assert!(would_block(device.as_fd()));
+    }
 
     /// A packet that is only an IP header.
     fn packet_v4(source: Ipv4Addr) -> Vec<u8> {

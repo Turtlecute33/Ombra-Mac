@@ -17,13 +17,16 @@ struct SettingsView: View {
 
     var body: some View {
         // A gate page is in front without a state.
-        if let state = app.state, let hosting = app.hosting {
+        if let state = app.state {
             Group {
                 switch page {
-                case nil: Overview(state: state, isBlocked: hosting.isBlocked, loginItem: $loginItem) { page = $0 }
+                case nil: Overview(state: state, isBlocked: app.isHostingBlocked, loginItem: $loginItem) { page = $0 }
                 case .protocol: sub(Texts.protocolName) { ProtocolPage(settings: state.settings) }
                 case .dns: sub(Texts.dns) { DnsPage(state: state) }
-                case .hosting: sub(Texts.hosting) { HostingRules(page: hosting, rules: state.settings.hosting) }
+                case .hosting:
+                    if let hosting = app.hosting {
+                        sub(Texts.hosting) { HostingRules(page: hosting, rules: state.settings.hosting) }
+                    }
                 case .leak: sub(Texts.leakPrevention) { LeakPage(state: state, opensAtLogin: loginItem == .enabled) }
                 case .advanced: sub(Texts.advanced) { AdvancedPage(settings: state.settings) }
                 }

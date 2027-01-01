@@ -55,7 +55,7 @@ Before: disconnect and quit the official Obscura app, and turn off its on-demand
 
    ```zsh
    SIGNED=0 scripts/build.zsh                           # prints the SHA-256 of the package
-   scripts/install.zsh build/Ombra-0.1.2.pkg "$(shasum -a 256 build/Ombra-0.1.2.pkg | cut -d' ' -f1)"
+   scripts/install.zsh build/Ombra-0.1.3.pkg "$(shasum -a 256 build/Ombra-0.1.3.pkg | cut -d' ' -f1)"
    open -a Ombra
    ```
 
@@ -214,11 +214,24 @@ detailed log must have the line `Gd4mWq8Z` at the wake, and the connect must sta
 tunnel must come back with no new connect, if the relay still has it. If the line `Gd4mWq8Z` comes and the old tunnel would still
 work (a ping from another device shows the same exit address a moment before), record it: then the limit is too short.
 
+For the fixed address of the QUIC socket (core patch P74, DESIGN §16.9), after a connect on each network of step 1 and after
+each wake of step 2:
+
+```zsh
+sudo grep -c 'fixed_address=true' "/Library/Application Support/Ombra/ombrad.log"      # it goes up with each new socket
+sudo grep -c 'Hn4dQs7V' "/Library/Application Support/Ombra/ombrad.log"                # the moves that the core made by itself
+```
+
+Pass: each new socket has `fixed_address=true`, and the leak lock line stays "Leak lock on" (the test "own packets" of
+DESIGN §5.7.6 sends from the same kind of socket). Record each line `Hn4dQs7V`: it tells a change of the address that the daemon
+did not tell. A line `fixed_address=false` is no fault: the kernel told no address for the interface at that moment.
+
 ### T8: a new Wi-Fi while connected (Record)
 
 Run `ping 1.1.1.1` and join another Wi-Fi.
 
-Record: the time to the first handshake (until `ping` answers again).
+Record: the time to the first handshake (until `ping` answers again). With the fixed address (P74), the packets of the old
+socket stop at the change, until the daemon tells the new network or the core sees the new address (1 s at most).
 
 ### T9: devices of the local network (Must for default mode)
 
@@ -354,7 +367,7 @@ The second package needs a higher `CFBundleVersion` in `Resources/Info.plist`. D
 
    ```zsh
    sudo mkdir /Applications/Ombra.localized
-   scripts/install.zsh build/Ombra-0.1.2.pkg "$(shasum -a 256 build/Ombra-0.1.2.pkg | cut -d' ' -f1)"     # the install must fail
+   scripts/install.zsh build/Ombra-0.1.3.pkg "$(shasum -a 256 build/Ombra-0.1.3.pkg | cut -d' ' -f1)"     # the install must fail
    sudo rmdir /Applications/Ombra.localized
    ```
 
@@ -552,7 +565,7 @@ Use the signed app. The owner makes the identity one time and keeps a backup of 
 ```zsh
 scripts/make-signing-identity.zsh
 SIGNED=1 scripts/build.zsh
-scripts/install.zsh build/Ombra-0.1.2.pkg "$(shasum -a 256 build/Ombra-0.1.2.pkg | cut -d' ' -f1)"
+scripts/install.zsh build/Ombra-0.1.3.pkg "$(shasum -a 256 build/Ombra-0.1.3.pkg | cut -d' ' -f1)"
 ```
 
 1. Account: "Show", "Copy", "Manage Payments". Cancel one prompt. Show the number, then click another app.

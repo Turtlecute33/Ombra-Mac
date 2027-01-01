@@ -63,7 +63,7 @@ Rule: no text of the project says "better protection" or "faster" before the nam
 | E5 | Official words for the state. The lock is a second line. No text claims leak protection unless the self-test passed |
 | E6 | The app can show and copy the account number after an explicit action. The daemon gives it only to the pinned app, on its own command, never in a state and never in a log |
 | E7 | One unsigned `.pkg` (Homebrew cask, or `sudo installer`) |
-| E8 | The core is the git submodule `core/` (the Ombra repo at `4209ff7`). The daemon turns on its patch C1 (owner, 2026-12-26). C2 is in the core, but off (PF-32), and so is P64 (PF-36) |
+| E8 | The core is the git submodule `core/` (the Ombra repo at `1fd722f`). The daemon turns on its patch C1 (owner, 2026-12-26). C2 is in the core, but off (PF-32), and so is P64 (PF-36) |
 | E9 | The root probe is no gate. The first install is the first root test. So each platform assumption that is not proven has a defined behaviour at run time that leaves the Mac usable and tells the truth (§6.17) |
 | E10 | **Direction, 2026-12-25, after the first install.** The owner: the UI "still looks a bit chaotic and too crowded, too much sub text, informations", "reorganize everything and give to the UI a more minimal and original modern approach". The first answer of the lead was a small window with four tabs, a route in one line and an info button for each text. Of this, only the tabs stay (E11) |
 | E11 | **Direction, 2026-12-25, about that answer.** The owner: "super empty and small", "Take more inspo from ombra app, the only thing i really like is the menu on top with the 4 tab", "remove speed in up and down when clicking on the icon in the navbar, i want just essential htings in the UI". The lead reads it as the Ombra style (UI part 0): the four tabs, a larger window, and each page after its screen of Ombra Android: the state in large words, one large round connect control, the route card and the card of the live numbers, cards with a title and one line for each row, and an overview of Settings with a page behind each row. The status menu has no "Live Usage". It changes the choice of UI part 1 (a sidebar with the six official sections, each control with its text on one page). The words of the states, the honesty rules of §8.4 and the rules of the account number (§8.9) do not change |
@@ -258,7 +258,7 @@ There is no table of transitions. The daemon stores what is wanted, and one func
 ```rust
 struct Want<T> { on: bool, strict: bool, lan: bool, tunnel: Option<(TunConfig, T)> }   // T: the packet sender
 fn reconcile(&mut self, want: &Want<T>) -> Result<(), Fault>    // Machine: idempotent
-fn view(on: bool, core: Option<&CoreView>, sys: &Sys, net: &Net, own: &Own) -> State   // engine: pure, makes the IPC state
+fn view(on: bool, core: Option<CoreView>, sys: &Sys, net: &Net, own: Own) -> State   // engine: pure, makes the IPC state
 ```
 
 `TunConfig` has five fields: both addresses, the IPv6 prefix, the DNS servers, the MTU. `Control` makes it from the `OsNetworkConfig` of the core and the DNS setting (§5.6). An empty server list means "no DNS server" (system DNS mode).
@@ -328,7 +328,7 @@ The crate is `daemon/`, the binary name is `ombrad`. Line counts are without tes
 | `src/cleanup.rs` | The recovery command. Finds and ends another daemon | `run`, `program`, `end` | 172 |
 | `src/sys/mod.rs` | `trait System`, the only door to root calls, its real type and the values that cross it | see below | 565 |
 | `src/sys/fake.rs` | `FakeSystem`: a small model of the Mac with planned faults. Only in a test build | | 644 |
-| `src/sys/utun.rs` | Device, address, MTU, and the packet helpers of the bridge | `open`, `configure`, `list`, `keep`, `read`, `write`, `set_pending`, `MAX_PENDING` | 288 |
+| `src/sys/utun.rs` | Device, address, MTU, and the packet helpers of the bridge | `open`, `configure`, `list`, `keep`, `read`, `write`, `set_pending`, `would_block`, `MAX_PENDING` | 288 |
 | `src/sys/route.rs` | `PF_ROUTE` messages | `add`, `delete`, `owner` | 183 |
 | `src/sys/dns.rs` | DNS service in the dynamic store | `keys`, `publish`, `withdraw`, `intact` | 80 |
 | `src/sys/cf.rs` | All calls of CoreFoundation and of the dynamic store | `Store`, `watch`, `Queue`, `Value`, `plist_from_xml` | 455 |
@@ -345,7 +345,7 @@ pub enum Place { Any, Country(String), City(City), One(String) }        // {} | 
 pub struct City { pub country: String, pub city: String }
 pub struct Server { pub id, country, city, name, server, provider, page, home: String, pub site: u32, pub tier: u8, pub hosting: Option<String> }
 pub struct Relay { pub id, country, city, name: String, pub address: IpAddr, pub ports: Vec<u16>, pub hosting: Option<String> }
-pub trait Host { fn id(&self) -> &str; fn country(&self) -> &str; fn city(&self) -> &str; }      // Server and Relay
+pub trait Host { fn id(&self) -> &str; fn country(&self) -> &str; fn city(&self) -> &str; }      // Server, Relay and OneExit
 impl Place { pub fn is_in<H: Host>(&self, list: &[H]) -> bool; }                        // Any: always true. The caller decides about an empty list
 pub enum Side { Exit, Entry }        pub enum What { Account, Lists }        pub enum Transport { Stealth, Speed, TcpTls }
 pub enum Request { Hello {}, Connect { exit: Option<Place> }, Disconnect {}, Login { account: AccountNumber }, Logout {},
@@ -378,6 +378,8 @@ pub trait Core {
     type Sender: Clone + Send + 'static;
     fn view(&self) -> CoreView;                                    // typed values, never the account number
     fn lists(&self) -> (Vec<Server>, Vec<Relay>);
+    fn knows_exit(&self, place: &Place) -> bool;                  // true without a list
+    fn has_relay(&self, id: &str) -> bool;                         // false without a list
     fn settings(&self, settings: &Settings);                       // the push of §5.3.3 without the target
     fn target(&self, args: Option<&Args>, on: Option<bool>);       // always the last call of a push
     fn pin(&self, city: &City, on: bool);
@@ -396,7 +398,7 @@ pub struct CoreView { pub tunnel: CoreTunnel, pub logged_in: bool, pub new_accou
 pub enum CoreTunnel { Off, Connecting { error: Option<Code>, reconnecting: bool }, Connected(Box<Tunnel>) }
 pub struct Net { pub online: bool, pub other_vpn: bool, pub dns_late: bool }      // dns_late: 5 s after a publish, not primary
 pub struct Own { pub settings: Settings, pub exit: Place, pub mine: bool }        // what only Control knows
-pub fn view(on: bool, core: Option<&CoreView>, sys: &Sys, net: &Net, own: &Own) -> State;        // core None: recovery mode
+pub fn view(on: bool, core: Option<CoreView>, sys: &Sys, net: &Net, own: Own) -> State;        // core None: recovery mode
 impl Engine { pub fn new(dir: &Path, bridge: Arc<Bridge>, network: watch::Receiver<Option<NetworkInterface>>, events: Events)
     -> Result<Self, Code>; }                                       // the real type of Core, Sender = QuicWgConnPacketSender
 
@@ -481,7 +483,7 @@ For N13, `MacSystem` holds two devices for a short time. `utun_open` makes the o
 `RuleSet` is `{ tunnel: Option<Tunnel>, others: Vec<UtunName>, lan: bool }`. In strict mode `Machine` gives an empty list and `lan: false`.
 All except `pf_begin`, `utun_close`, `utun_close_old`, `utun_swap`, `filter_state`, `probe`, `probe_own`, `other_tunnels`, `now` and `sleep` give a `Result`. `Probe` is `Ok`, `Broken`, `NoResult` or `NoAddress`. After an error of `pf_load`, nobody knows if the old or the new rules are loaded, but it is always one complete rule set (LG-12).
 
-**Cut for a later split into two processes (F10).** The cut is between `Control` and the core, not at `trait System` (PI-11). The root part keeps `Control`, `Machine`, `Files`, `ipc` and `sys`. The part without root gets `Engine`, `Bridge` and the core. Only the settings, the status, the network config with its reply, and the `utun` descriptor cross the cut. So `engine.rs`, `account.rs` and `bridge.rs` never use the module `sys`. A test searches these files for it. The only exception is `sys::utun::{keep, read, write, Read}` for the packets (SC-5).
+**Cut for a later split into two processes (F10).** The cut is between `Control` and the core, not at `trait System` (PI-11). The root part keeps `Control`, `Machine`, `Files`, `ipc` and `sys`. The part without root gets `Engine`, `Bridge` and the core. Only the settings, the status, the network config with its reply, and the `utun` descriptor cross the cut. So `engine.rs`, `account.rs` and `bridge.rs` never use the module `sys`. A test searches these files for it. The only exception is `sys::utun::{MAX_PENDING, Read, keep, read, set_pending, would_block, write}` for the packets (SC-5).
 A second test searches all files of `src/` for `ManagerCmd`, `set_api_url`, `set_api_host_alternate`, `debug_bundle` and `terminate`: these ways of the core can send the account number to another host, or run programs (CB-21).
 
 **Struct layouts.** The daemon uses the types and constants of the `libc` crate [checked]. Absent there are `in6_aliasreq`, `SIOCSIFMTU`, `SIOCAIFADDR`, `SIOCAIFADDR_IN6` and `UTUN_OPT_MAX_PENDING_PACKETS`. The daemon declares these by hand, with a size check in Rust (`const _: () = assert!(...)`). Each `ioctl` number has the type of its argument, so a number with another struct does not compile (AB-1). `xpc_shim.c` has the same numbers as `_Static_assert` lines against the SDK headers, so a wrong number stops the build (SM-16).
@@ -623,7 +625,7 @@ The core sends a config at each connect try (CB-4, LS-14): first a placeholder, 
 - When the reader ends, `Control` gets an event and does Replace with the config and the sender that it has (CI-3). A second end less than 5 s after such a Replace does nothing: the next tick repairs a tunnel without a device (§5.7.4), so a device that always fails gives about two new devices each 5 s and not a loop without an end. An old event, for a device that has a reader, does nothing.
 - The core does not see a dead device and stays `Connected`. So `view` looks at the device too: without a running reader the phase is `connecting` with `problem = setupFailed`.
 
-**Network generation.** `NetworkInterface.network_handle` is a counter. It goes up when the network changes on the same interface (CB-10). See §5.8.
+**Network generation.** `NetworkInterface.network_handle` is a counter. It goes up when the network changes on the same interface (CB-10). See §5.8. Since the core patch P74 the QUIC socket has the address of the interface. The core also asks the kernel for that address one time each second and moves to a new socket by itself if it changed, so a new address that gives no new generation stops the tunnel for 1 s at most.
 
 #### 5.3.6 What is not possible at the pinned commit
 The core is not edited in this repo (E8). Each row needs a change in the Ombra repo first, with a row in its `rust/UPSTREAM.md`.
@@ -656,6 +658,7 @@ The core is not edited in this repo (E8). Each row needs a change in the Ombra r
 - One batch has 100 reads at most, as many as the `PacketBuffer` of the core holds. It ends sooner if the device is empty. The limit counts reads and not packets, so that a flood of foreign packets cannot hold the one worker. Each read includes the 4-byte header.
 - Take the slice from byte 4. Drop the packet if its source is not the tunnel address: `keep(packet, v4, v6)` reads bytes 12 to 16 for IPv4 and 8 to 24 for IPv6. A short packet or another version is dropped.
 - Before each batch, ask `QuicWgConnPacketSender::room`. While the send queue of the tunnel holds 4 ms of data (at least 4 and at most 145 full-size packets), do not read, and look again each millisecond, with the sender of that time. After 8 looks in a row without room the wait is 4 ms, until the first room: a tunnel can have no room for seconds (a dead path, no network, an uplink below about 1.3 Mbit/s), and 1000 wakeups each second would only use energy. A batch ends when it fills the room. The packets then wait in the queue of the interface (FQ-CoDel of macOS), where each flow has its own queue, a quiet flow goes first, and TCP slows down with no lost packet. Handshakes, keepalives and liveness probes go directly to the core and never wait here (core patches P60 and P63).
+- A batch can take all the room with the last packet. Then the reader did not see an empty socket. Before the first 4 ms wait it checks once with `recv(MSG_PEEK)` for one byte. Only `WouldBlock` clears the read event and stops the timer until a new event. A packet stays in the socket. On any other result the 4 ms waits continue.
 - Give the batch to `QuicWgConnPacketSender::send` one time. If the device is not empty then, yield.
 - The kernel has a queue for each flow only in front of the socket of the device. In the socket all packets are one line, so a ping waits there behind the packets of an upload: 64 full-size packets are 66 ms at 10 Mbit/s. So the reader sets the limit of that line with `set_pending` (PF-34). While the tunnel has room, the line is empty, and the limit is 64, which gives the reader the most packets for each wakeup. While the tunnel is full, the limit is the number of packets that the tunnel takes in 2 ms, at least 1 and at most 64: 2 at 10 Mbit/s, and 64 from about 330 Mbit/s. The reader counts its packets in periods of 100 to 200 ms. A period is "full" if a look found no room or a batch took all the room. After a longer time without an end, a new period starts and the limit stays. A device that refuses a value keeps its last one: the log gets one line, and the reader does not ask again.
 - The sender is behind a mutex, which the reader takes two times for each batch: for the room and for the send. The two addresses are values of the reader, because a live device never changes them (§5.3.5).
@@ -851,7 +854,7 @@ The self-test sends one real packet for each family:
 #### 5.7.6 A lock that stops the VPN itself
 Two assumptions of the rules have no proof on macOS 27: the match by group (O-2), and the states of the tunnel device. If one is wrong, the lock is closed, its self-test is `ok`, and the VPN can never work. So the daemon tests both. **For these two, only a counter of `pf` is a proof.** A tunnel without answers is none: a dead relay, a weak network and a hostile Wi-Fi look the same, and a hostile Wi-Fi could remove the lock in this way (SE-1).
 
-1. **Own packets.** `probe_own` sends one UDP packet from a socket of the daemon, bound to the physical interface, not connected, to `192.0.2.1` port 9. This is the same kind of socket as the QUIC socket of the core. The counter of `ombra-own` must go up. If it does not, `pf` does not know the daemon by its group. The packet leaves the Mac in no case while the rules are loaded: the last rule blocks it. The result follows the points 3 and 4 of §5.7.5, and it is a failure only after three packets, because a single lookup of the kernel can fail (MT-21). It needs an IPv4 self-test that passed, and after three packets that were not counted this test must pass again: so `pf` that is off, or counters that nobody can read, are no proof. It runs in step 6 of each lock and in the 60 s check.
+1. **Own packets.** `probe_own` sends one UDP packet from a socket of the daemon, bound to the physical interface, not connected, to `192.0.2.1` port 9. This is the same kind of socket as the QUIC socket of the core: since the core patch P74 both have the local address that the kernel selects on the interface, or none if the kernel tells none (§16.9). The counter of `ombra-own` must go up. If it does not, `pf` does not know the daemon by its group. The packet leaves the Mac in no case while the rules are loaded: the last rule blocks it. The result follows the points 3 and 4 of §5.7.5, and it is a failure only after three packets, because a single lookup of the kernel can fail (MT-21). It needs an IPv4 self-test that passed, and after three packets that were not counted this test must pass again: so `pf` that is off, or counters that nobody can read, are no proof. It runs in step 6 of each lock and in the 60 s check.
 2. **Answers in the tunnel.** While the core says "connected", each 5 s tick reads two counters, which start at 0 with each load of the rules: the packets in of `ombra-tun` (accepted answers) and the packets in of `ombra-tun-in` (blocked packets that came out of the tunnel). The fault: 20 or more blocked packets, 20 or more packets out of `ombra-tun`, and no accepted answer. So packets did arrive, and `pf` refused each one. After the first accepted answer the daemon does not look again for this device. If nothing arrives, nothing happens.
 3. **No proof at all** (default mode, LO-5). The self-test for IPv4 is broken for 3.8 s, the core has no tunnel in this time, a device is open, and the anchor is not certainly empty. This counts as a failed test. No network can cause it: a packet without a route gives no result.
 4. **Loads that fail** (default mode, LO-2). If no load works for 3.8 s, a device is open, and it is not certain that the anchor has part U of this device (name and both addresses), the rules go away, and each tick tries the lock again. Rules that have this device stay: they only miss the device of another program, or have an old value of `lan`. If the rules cannot be removed and can be in the anchor, the daemon writes `open-start` and ends, one time in each boot (LO-3).
@@ -1375,6 +1378,7 @@ struct DaemonMessage: Codable { /* each field of each reply and push of §7.4.2,
     var update: String { get }                   // {update} of UI 11.6
     var nextServer: Server? { get }              // for "Another Server" (UI 4.2). nil: no button
     var last: Place? { get }                     // the last used choice, or the nearest place that the hosting rules allow
+    var isHostingBlocked: Bool { get }           // the warning in the overview of Settings, for all places
     var hosting: HostingPage? { get }            // the part of Settings (UI 8.8)
     // Locations.swift: what Connection and Location show of the lists
     var inUse: InUseText? { get }, tunnel: DaemonState.Tunnel? { get }, pins: [Place] { get }, lastChosen: Place? { get }
@@ -1711,7 +1715,7 @@ Ombra-Mac/
   CLAUDE.md   AGENTS.md -> CLAUDE.md   README.md   LICENSE   .gitignore   .gitmodules
   Package.swift
   Sources/OmbraKit/        Sources/Ombra/{App,StatusItem,Views,UI}/        Sources/OmbraShots/        Tests/OmbraKitTests/
-  core/                    git submodule: the Ombra repo at 4209ff7 (E8). Used: core/rust/
+  core/                    git submodule: the Ombra repo at 1fd722f (E8). Used: core/rust/
   daemon/                  Cargo.toml Cargo.lock .cargo/config.toml rust-toolchain.toml rustfmt.toml build.rs sandbox.sb csrc/ src/
   fixtures/                ipc.json (tests of both languages), pf/*.conf (the forms of the rules)
   packaging/               scripts/{preinstall,postinstall} hardening.entitlements ombra.rb.in test/run.sh
@@ -1995,6 +1999,28 @@ The owner asked for an icon in the menu bar without arrows (E13). Only the app c
 - Proofs: `scripts/test.zsh` passes its 23 checks with 270 Swift tests. `docs/screenshots/icons.png` has all shapes, and the 20 pictures of the pages G2 to G4 with a mark are new.
 - The owner also asked for a look at the official app and at four other VPN apps: `docs/research/other-vpn-apps.md`. The owner took none of its ideas (OV-3 to OV-8) for this version.
 - No agent saw the new icon in a real menu bar, and no agent measured the wakeups (T11).
+
+### 16.9 A fixed address for the QUIC socket, and less work in the app and the daemon, 2027-01-02
+The owner asked two agent sessions for a performance pass (2027-01-01), and then for a release of its results. The package of this state has the version 0.1.3 and `CFBundleVersion` 12.
+
+| What | Before | After |
+|---|---|---|
+| Local address of the QUIC socket (core patch P74) | 0.0.0.0: macOS does the work for the source address again for each packet | The address that the kernel selects on the interface. If the kernel tells none: 0.0.0.0, as before |
+| A new address that the daemon does not tell | The kernel took the new address by itself | The core asks the kernel each second and moves to a new socket (log `Hn4dQs7V` of the core) |
+| The packet of the test "own packets" (§5.7.6) | A socket with 0.0.0.0 | The same kind of socket as the core has now (`sys/pf.rs` `send`, `source`) |
+| The reader while the tunnel has no room and the device is empty (§5.4) | A look for room each 4 ms | One check with `recv(MSG_PEEK)` (`would_block`), then it waits for the next packet |
+| The check of one place at a connect and at a pin | A copy of both lists (`Core::lists`) | `Core::knows_exit` and `Core::has_relay` read the lists of the core in place |
+| `engine::view` | Copies of the strings and lists of its parts | It moves them |
+| Lists in the app (`Places.tree`, `Places.next`, `Hosting`, `Notice`, `Wording`) | Each look scanned the lists, also for values that no text used | Fewer scans, and a value is made only when a text uses it. What the user sees is the same |
+
+| Core, from `4209ff7` to `1fd722f` | P74. Also the core changes of Ombra 0.2.24 for Android, of which these work on a Mac too: P71 (the relay race prefers an answer with the MTU floor), P72 (the time of the session counts a sleep), P73 (a new API client after 60 s without a request), Q6 and Q7 (a switch for the ECN marks, which stay on for a Mac, and drop counters) |
+|---|---|
+
+- Measured for P74, in the labs of the Ombra repo (`docs/research/lab-2027-01.md` there, estimates, one M5, Wi-Fi to the far end of the LAN lab, 5 rounds in turn, all "clear"): the client thread needs 43 % fewer instructions for each byte of an upload at 10 Mbit/s, 30 % for a download at 25 Mbit/s, 43 % at idle with 100 pings each second, and about 40 % less energy at the upload. The rate and the ping are the same. The labs have no `utun` and no `pf`: the owner test is T11.
+- Not measured: the other rows. They remove work, and two reviews found no change of behaviour, but no number shows a gain.
+- `pf` and the fixed address: the rules match the daemon by its group and `from any`. XNU finds the socket of a packet also when the socket has a fixed local address and no peer (`in_pcblookup_hash_exists`, read in the source of macOS 26). The test "own packets" now proves it on each lock.
+- Proofs: `scripts/test.zsh` passes its 23 checks. Reviews of the core patch and of the daemon and app changes by a second model found no defect that blocks.
+- No agent ran a part as root, through a real relay, or at a real change of the address. T7 and T8 have the checks for it.
 
 ## 17. Open for the owner
 

@@ -56,7 +56,7 @@ struct LocationRows<H: Host> {
     /// A place that is not in the list has no row (EX-86).
     func part(_ title: String, _ places: [Place]) -> LocationPart {
         LocationPart(title: title, rows: places.flatMap { place in
-            let found = hosts.filter(place.contains).sorted { $0.id < $1.id }
+            let found = place == .any ? [] : hosts.filter(place.contains).sorted { $0.id < $1.id }
             return switch place {
             case .any: [row(.any, [], Texts.fastest, Texts.fastestDetail, in: title)]
             case .country: found.isEmpty ? [] : [country(place, found, in: title)]
@@ -75,19 +75,22 @@ struct LocationRows<H: Host> {
                 }
                 // The search can find some cities of a country, and the row of the country means all of them.
                 guard matches(country.name, country.code) else { return cities(false) }
-                var row = self.country(.country(country.cities[0].city.country), country.cities.flatMap(\.hosts), in: continent.name)
+                let found = country.cities.flatMap(\.hosts)
+                var row = self.country(.country(found[0].country), found, in: continent.name,
+                                       name: country.name, cityCount: country.cities.count)
                 // A search shows the cities of each country that it finds.
                 guard search.isEmpty else { return [row] + cities(true) }
                 row.isOpen = open.contains(row.id)
-                guard row.isOpen == true else { return [marked(row, country.cities.flatMap(\.hosts))] }
+                guard row.isOpen == true else { return [marked(row, found)] }
                 return [row] + cities(true)
             })
         }
     }
 
-    private func country(_ place: Place, _ found: [H], in part: String) -> LocationRow {
-        let cities = Set(found.map(\.place)).count
-        var row = row(place, found, Places.country(found[0].country), "\(Texts.cities(cities)) · \(Self.count(found))", in: part)
+    private func country(_ place: Place, _ found: [H], in part: String, name: String? = nil, cityCount: Int? = nil) -> LocationRow {
+        let cities = cityCount ?? Set(found.map(\.place)).count
+        let title = name ?? Places.country(found[0].country)
+        var row = row(place, found, title, "\(Texts.cities(cities)) · \(Self.count(found))", in: part)
         row.isInUse = inUse.map(place.contains) == true
         return row
     }

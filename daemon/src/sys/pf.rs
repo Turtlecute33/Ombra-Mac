@@ -15,7 +15,7 @@ use std::{
     ffi::{CStr, c_int},
     fs::File,
     io::{self, Read, Write},
-    net::{Ipv6Addr, SocketAddr, TcpStream, UdpSocket},
+    net::{IpAddr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket},
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::process::CommandExt,
@@ -546,12 +546,28 @@ fn bound(to: SocketAddr, kind: c_int, interface: u32) -> io::Result<OwnedFd> {
     Ok(socket)
 }
 
-/// One empty datagram. The socket is not connected, as the QUIC socket of the core: the kernel then finds its group in the same
-/// way.
+/// One empty datagram. The socket is as the QUIC socket of the core since its patch P74: no peer, and the local address that the
+/// kernel selects on this interface. The kernel then finds its group in the same way. If the kernel tells no such address, or
+/// refuses it, the socket has none: that is the other kind of socket of the core.
 fn send(to: SocketAddr, interface: u32) -> io::Result<()> {
     let socket = UdpSocket::from(bound(to, libc::SOCK_DGRAM, interface)?);
+    if let Some(local) = source(to, interface) {
+        let address = sockaddr(local, 0);
+        let length = address.len().try_into().unwrap_or(0);
+        // SAFETY: the pointer and the length are of one valid address, which the kernel only reads.
+        let _ = check(unsafe { libc::bind(socket.as_raw_fd(), address.as_ptr().cast(), length) });
+    }
     socket.set_nonblocking(true)?;
     socket.send_to(&[], to).map(drop)
+}
+
+/// The local address that the kernel selects for a packet to `to` on this interface. A second UDP socket is connected for a
+/// moment, which sends nothing (`net.rs` `source_address` of the core asks in the same way).
+fn source(to: SocketAddr, interface: u32) -> Option<IpAddr> {
+    let probe = UdpSocket::from(bound(to, libc::SOCK_DGRAM, interface).ok()?);
+    probe.connect(to).ok()?;
+    let local = probe.local_addr().ok()?.ip();
+    (!local.is_unspecified()).then_some(local)
 }
 
 /// A TCP connect. `Ok` also without an answer in 200 ms.
@@ -1339,6 +1355,8 @@ mod tests {
             receiver.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             send(receiver.local_addr().unwrap(), 1).unwrap();
             assert_eq!(receiver.recv(&mut [0; 9]).unwrap(), 0, "{host}");
+            // The socket of the packet has the address that the kernel selects, as the QUIC socket of the core (P74).
+            assert_eq!(source(receiver.local_addr().unwrap(), 1), Some(host.parse().unwrap()), "{host}");
         }
     }
 

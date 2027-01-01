@@ -22,29 +22,57 @@ public nonisolated enum Places {
     /// on a server gives only this server.
     public static func tree<H: Host>(_ hosts: [H], search: String = "") -> [Continent<H>] {
         let search = fold(search.trimmingCharacters(in: .whitespaces))
-        let found = search.isEmpty ? hosts : hosts.filter { host in
-            [host.name, host.city, country(host.country), host.country, title(host)].contains { fold($0).contains(search) }
+        // A country and a city can have many hosts. Look up the country once and test each shared word once per query.
+        var matches: [String: Bool] = [:]
+        func match(_ word: String) -> Bool {
+            if let result = matches[word] { return result }
+            let result = fold(word).contains(search)
+            matches[word] = result
+            return result
         }
-        let countries = Dictionary(grouping: found) { $0.country.uppercased() }.map { code, hosts in
-            let cities = Dictionary(grouping: hosts) { City(country: $0.country, city: $0.city) }.map { city, hosts in
+        let groups = Dictionary(grouping: hosts) { $0.country.uppercased() }
+        let countries = groups.compactMap { code, hosts -> Country<H>? in
+            let name = country(code)
+            let found = search.isEmpty || match(name) ? hosts : hosts.filter { host in
+                match(host.country) || match(host.name) || match(host.city) || fold(title(host)).contains(search)
+            }
+            guard !found.isEmpty else { return nil }
+            let cities = Dictionary(grouping: found) { $0.place }.map { city, hosts in
                 CityHosts(city: city, name: hosts[0].name, hosts: hosts.sorted { $0.id < $1.id })
             }
-            .sorted { (fold($0.name), $0.city.city) < (fold($1.name), $1.city.city) }
-            return Country(code: code, name: country(code), cities: cities)
+            return Country(code: code, name: name, cities: sorted(cities) { (fold($0.name), $0.city.city) })
         }
         let continents = Dictionary(grouping: countries) { continent($0.code) }
         return order.compactMap { name in
             continents[name].map { countries in
-                Continent(name: name, countries: countries.sorted { (fold($0.name), $0.code) < (fold($1.name), $1.code) })
+                Continent(name: name, countries: sorted(countries) { (fold($0.name), $0.code) })
             }
         }
     }
 
+    /// Fold each name once, also when the sort compares it many times.
+    private static func sorted<T>(_ items: [T], by key: (T) -> (String, String)) -> [T] {
+        guard items.count > 1 else { return items }
+        return items.map { (key($0), $0) }.sorted { $0.0 < $1.0 }.map { $0.1 }
+    }
+
     /// The next server of the same city by ID, and the first one after the last (UI 4.2). Nil: the city has no other server.
     public static func next(after id: String, in servers: [Server]) -> Server? {
+        next(after: id, in: servers) { _ in true }
+    }
+
+    /// The server in use gives the city even if a new rule now excludes it.
+    static func next(after id: String, in servers: [Server], permits: (Server) -> Bool) -> Server? {
         guard let start = servers.first(where: { $0.id == id }) else { return nil }
-        let others = servers.filter { $0.country == start.country && $0.city == start.city && $0.id != id }
-        return others.filter { $0.id > id }.min { $0.id < $1.id } ?? others.min { $0.id < $1.id }
+        var first, next: Server?
+        for server in servers where server.country == start.country && server.city == start.city && server.id != id && permits(server) {
+            if server.id > id {
+                if next.map({ server.id < $0.id }) ?? true { next = server }
+            } else if first.map({ server.id < $0.id }) ?? true {
+                first = server
+            }
+        }
+        return next ?? first
     }
 
     /// {place} of UI part 3: the city or the country. Quick Connect is "Obscura".

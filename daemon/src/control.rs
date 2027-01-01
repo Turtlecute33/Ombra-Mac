@@ -14,7 +14,7 @@ use crate::{
     log::{self, Log},
     machine::{FAST_REPAIRS, Fault, Link, Machine, Want},
     protocol::{
-        Change, Code, Dns, DnsMode, Host, Lock, MAX_PINNED_RELAYS, Place, Push, Relay, Reply, Request, Server, Settings, Side, State, What,
+        Change, Code, Dns, DnsMode, Lock, MAX_PINNED_RELAYS, Place, Push, Relay, Reply, Request, Server, Settings, Side, State, What,
     },
     sys::{
         Error, System, TunConfig,
@@ -490,7 +490,7 @@ impl<S: System, L: Link<Sender: Clone>, C: Core<Sender = L::Sender>> Control<S, 
             return Err(Code::OtherVpn);
         }
         let exit = exit.unwrap_or(if self.on { self.exit.clone() } else { view.last });
-        if !is_known(&exit, &core.lists().0) {
+        if !core.knows_exit(&exit) {
             return Err(Code::UnknownExit);
         }
         if self.on && exit == self.exit {
@@ -571,7 +571,8 @@ impl<S: System, L: Link<Sender: Clone>, C: Core<Sender = L::Sender>> Control<S, 
     /// Checks all, stores all, then applies all. After an error nothing changes. Strict mode must prove its lock before the store
     /// (DESIGN §4.4.1).
     fn set(&mut self, core: &C, change: &Change) -> Result<(), Code> {
-        let (exits, relays) = core.lists();
+        // Only a new entry or a change of the hosting rules needs the lists (DESIGN §7.4.4).
+        let (exits, relays) = if change.entry.is_some() || change.hosting.is_some() { core.lists() } else { Default::default() };
         let new = self.settings.with(change, &exits, &relays)?;
         if new.detailed_log != self.settings.detailed_log && !self.may_use_details() {
             return Err(Code::Other);
@@ -597,9 +598,8 @@ impl<S: System, L: Link<Sender: Clone>, C: Core<Sender = L::Sender>> Control<S, 
 
     /// An exit pin is a city, an entry pin is one relay. To remove a pin that is not in the list any more must work.
     fn pin(&mut self, core: &C, side: Side, place: Place, on: bool) -> Result<(), Code> {
-        let (exits, relays) = core.lists();
         match (side, &place) {
-            (Side::Exit, Place::City(_)) if on && !is_known(&place, &exits) => Err(Code::UnknownExit),
+            (Side::Exit, Place::City(_)) if on && !core.knows_exit(&place) => Err(Code::UnknownExit),
             (Side::Exit, Place::City(city)) => {
                 core.pin(city, on);
                 Ok(())
@@ -609,7 +609,7 @@ impl<S: System, L: Link<Sender: Clone>, C: Core<Sender = L::Sender>> Control<S, 
                 match new.pinned_relays.iter().position(|pin| pin == id) {
                     Some(at) if !on => drop(new.pinned_relays.remove(at)),
                     // Without a list there is no relay to pin.
-                    None if on && place.is_in(&relays) && new.pinned_relays.len() < MAX_PINNED_RELAYS => new.pinned_relays.push(id.clone()),
+                    None if on && new.pinned_relays.len() < MAX_PINNED_RELAYS && core.has_relay(id) => new.pinned_relays.push(id.clone()),
                     None if on => return Err(Code::InvalidValue),
                     _ => return Ok(()),
                 }
@@ -968,7 +968,7 @@ impl<S: System, L: Link<Sender: Clone>, C: Core<Sender = L::Sender>> Control<S, 
         let dns_late = self.dns_since.is_some_and(|since| since.elapsed() >= DNS_LIMIT);
         let net = Net { online: self.look.phys.is_some(), other_vpn: self.look.other_vpn, dns_late };
         let own = Own { settings: self.settings.clone(), exit: self.exit.clone(), mine: self.is_owner() };
-        engine::view(self.on, self.core.as_ref().map(|core| core.view()).as_ref(), &sys, &net, &own)
+        engine::view(self.on, self.core.as_ref().map(|core| core.view()), &sys, &net, own)
     }
 
     /// Pushes the state if it changed. The log gets only the three fixed words of it (DESIGN §5.11).
@@ -989,11 +989,6 @@ impl<S: System, L: Link<Sender: Clone>, C: Core<Sender = L::Sender>> Control<S, 
 
 fn check_login(view: &CoreView) -> Result<(), Code> {
     if view.logged_in { Ok(()) } else { Err(Code::NotLoggedIn) }
-}
-
-/// An empty list means that the core has none yet: then each place is good.
-fn is_known<H: Host>(place: &Place, list: &[H]) -> bool {
-    list.is_empty() || place.is_in(list)
 }
 
 /// Now in Unix seconds, for the times of the service.
@@ -1080,6 +1075,13 @@ mod tests {
         }
         fn lists(&self) -> (Vec<Server>, Vec<Relay>) {
             self.borrow().lists.clone()
+        }
+        fn knows_exit(&self, place: &Place) -> bool {
+            let exits = &self.borrow().lists.0;
+            exits.is_empty() || place.is_in(exits)
+        }
+        fn has_relay(&self, id: &str) -> bool {
+            self.borrow().lists.1.iter().any(|relay| relay.id == id)
         }
         fn settings(&self, settings: &Settings) {
             self.borrow_mut().calls.push(CoreCall::Settings(settings.clone()));

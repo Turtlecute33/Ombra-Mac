@@ -30,7 +30,8 @@ public nonisolated struct Notice: Equatable, Sendable {
     /// other places fit the hosting rules. `isEntryLimited`: the rules refuse some relays of the chosen entry. `update`:
     /// `ServiceText.update`.
     init?(state: DaemonState?, error: Code?, isOldProblem: Bool, isStuck: Bool, isSlow: Bool, isSigningIn: Bool, isDonating: Bool,
-          nextServer: Server?, hasAllowedRoute: Bool, isEntryLimited: Bool, update: String, hasHomebrew: Bool) {
+          nextServer: @autoclosure () -> Server?, hasAllowedRoute: @autoclosure () -> Bool,
+          isEntryLimited: @autoclosure () -> Bool, update: String, hasHomebrew: Bool) {
         guard let state else { return nil }
         let isOff = state.phase == .off
         // These have a page, the headline or the main button.
@@ -41,6 +42,9 @@ public nonisolated struct Notice: Equatable, Sendable {
         if isStuck {
             self.init(.stuck, "The service does not answer. Help has the ways out if this Mac has no internet.", [.help])
         } else if let code, !hidden.contains(code) {
+            // Only these errors need a search of the lists. The text and its fix use the same result.
+            let hasAllowedRoute = code == .noAllowedServer && hasAllowedRoute()
+            let isEntryLimited = code == .noRelay && state.settings.entry == .any && isEntryLimited()
             let fixes = code.fixes(state, isSlow: isSlow, nextServer: nextServer, hasAllowedRoute: hasAllowedRoute,
                                    isEntryLimited: isEntryLimited, hasHomebrew: hasHomebrew)
             let text = code.text(state, hasAllowedRoute: hasAllowedRoute, isEntryLimited: isEntryLimited, update: update)
@@ -247,7 +251,7 @@ nonisolated extension Code {
     }
 
     /// The column "Button" of UI 4.4. `isSlow`: in `connecting` for 10 s.
-    func fixes(_ state: DaemonState, isSlow: Bool, nextServer: Server?, hasAllowedRoute: Bool, isEntryLimited: Bool,
+    func fixes(_ state: DaemonState, isSlow: Bool, nextServer: () -> Server?, hasAllowedRoute: Bool, isEntryLimited: Bool,
                hasHomebrew: Bool) -> [Fix] {
         let isMine = state.account?.mine == true
         switch self {
@@ -268,7 +272,7 @@ nonisolated extension Code {
         case .setupFailed, .dnsFailed: return [.tryAgain, .saveDiagnostics]
         case .other:
             switch state.target {
-            case .one: return (nextServer == nil ? [] : [.anotherServer]) + [.connect(.any)]
+            case .one: return (nextServer() == nil ? [] : [.anotherServer]) + [.connect(.any)]
             case .city, .country: return [.connect(.any)]
             case .any, nil: return [.saveDiagnostics]
             }

@@ -27,7 +27,7 @@ public nonisolated struct Wording: Equatable, Sendable {
     /// `account`: the texts of UI 3.4. `error`: of the last `connect` or `disconnect`. `isMarked`: a notice that marks the icon
     /// shows.
     init(service: AppModel.Service, state: DaemonState?, pending: Command?, target: Place?, isChanging: Bool, isValidating: Bool,
-         exits: [Server], account: AccountText, error: Code?, isMarked: Bool, lastWanted: Bool, loginAsked: Bool) {
+         exits: [Server], account: @autoclosure () -> AccountText, error: Code?, isMarked: Bool, lastWanted: Bool, loginAsked: Bool) {
         guard let state else {
             let moon = lastWanted ? Moon.crescent : .ring
             self = service == .silent ? Wording("No answer from the Ombra service", nil, moon, hasMark: true)
@@ -52,7 +52,7 @@ public nonisolated struct Wording: Equatable, Sendable {
 
     /// The first row that is true.
     private static func row(_ state: DaemonState, pending: Command?, target: Place?, isChanging: Bool, isValidating: Bool,
-                            exits: [Server], account: AccountText, error: Code?) -> Wording {
+                            exits: [Server], account: () -> AccountText, error: Code?) -> Wording {
         let isWanted = state.phase != .off
         // A double click must not connect and disconnect (AP-2).
         let isFree = pending != .connect && pending != .disconnect
@@ -85,6 +85,7 @@ public nonisolated struct Wording: Equatable, Sendable {
         }
         if !isWanted {
             if state.account?.active == false {
+                let account = account()
                 // The section Account also has the reason of a failed payment.
                 let text = state.account?.plan == .paymentFailed ? AccountText.pay : account.text
                 return Wording(account.heading, text, short: "Not Connected", .ring, hasMark: true, .normal, .manageAccount)

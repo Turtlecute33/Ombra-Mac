@@ -25,7 +25,7 @@ It has two parts:
 - `ombrad`, a root service in Rust. It runs the Ombra core, the tunnel, DNS and the leak lock.
 - A SwiftUI app with one window and a menu bar icon. The app has no network code.
 
-**Status:** version 0.1.2. The first install on a real Mac was on 2026-12-25. The tests with root, a real relay and a real network,
+**Status:** version 0.1.3. The first install on a real Mac was on 2026-12-25. The tests with root, a real relay and a real network,
 T1 to T29, are in [docs/LIVE-TESTS.md](docs/LIVE-TESTS.md). Their results are not recorded yet.
 
 ## Features
@@ -117,8 +117,8 @@ brew install turtlecute33/tap/ombra
 With the package from [Releases](https://github.com/Turtlecute33/Ombra-Mac/releases):
 
 ```zsh
-shasum -a 256 Ombra-0.1.2.pkg                   # must agree with SHA256SUMS of the release
-sudo installer -pkg Ombra-0.1.2.pkg -target /
+shasum -a 256 Ombra-0.1.3.pkg                   # must agree with SHA256SUMS of the release
+sudo installer -pkg Ombra-0.1.3.pkg -target /
 ```
 
 A double click does not work: the package is not signed, and Finder blocks it. From a clone of this repo,

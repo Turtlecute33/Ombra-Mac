@@ -9,6 +9,8 @@ Summary:
 6. During an upload, all packets wait in one line behind the queues of the kernel: up to 87 ms at 10 Mbit/s. A limit of the utun socket that follows the rate, and core patch P63, make the ping during an upload shorter on uplinks below about 100 Mbit/s. In the lab model it is 81 ms in place of 160 ms at 10 Mbit/s, and 133 ms in place of 465 ms at 3 Mbit/s, with the same rate. From 300 Mbit/s nothing changes (PF-34, PF-35).
 7. The limit of the window by delay goes off after each short dip of the rate of the link, and Wi-Fi has such dips all the time. No link of the lab had one, so no run showed it. A new lab case shows it, and core patch P64 corrects it: 30 ms in place of 41 to 185 ms of ping during an upload with dips. But it costs 24 % of the rate on a link with much jitter, so it is behind a cargo feature and off (PF-36). On a real interface the connected socket needs 21 to 43 % less CPU at daily rates with the same ping, but the test did not reach the fault that turned it off (PF-37).
 
+8. Most of the gain that PF-4 gave to `connect()` on a real interface comes from the local address of the socket alone. With the address of the interface and no peer (core patch P74, in build 12), the client thread needs 17 to 45 % fewer instructions for each byte on Wi-Fi, with none of the three traps of point 4 (PF-40). The CPU time is not a measure at a fixed rate on this Mac: the instructions are.
+
 Date: 2026-12-23. Machine: Apple M5 (4 P + 6 E cores), 16 GB, macOS 27.3.1, on AC power.
 All numbers are ESTIMATES for this one Mac. Other agents and an Android emulator ran at the same time (load average 2 to 5), so the numbers are noisy.
 A second review checked each finding again ("Verified" lines). It built the lab a second time and ran it 55 more times with the same method.
@@ -628,6 +630,17 @@ Evidence (`docs/review/code-polish.md`, DR-2, DR-7, DR-8):
   second on a dead path, in the 5 s without a network, and in an upload below about 1.3 Mbit/s. After 8 looks the wait is now 4 ms.
 
 Implication for Ombra Mac: all three are in the daemon. T11 measures the wakeups.
+
+### PF-40: The fixed address of the socket gives about two thirds of the gain of C2, without a peer.
+Evidence (2027-01-01, the Ombra repo: `docs/research/lab-2027-01.md` and `docs/research/measure.md`, section 7; estimates):
+- For a UDP socket with the address 0.0.0.0 and no peer, XNU does the work for the source address again for each packet (`udp_output`, the part with `in_pcbladdr`). One send of 1350 bytes on `en0`, one packet each 200 us: 8.7 us with 0.0.0.0, 6.3 us with the address of the interface, 5.2 us connected (`scripts/udpcost.c` there). The source address in `IP_PKTINFO` gives nothing.
+- LAN lab on Wi-Fi, the core before against the core with patch P74, 5 runs for each side in turn, all "clear". Instructions of the client thread for each byte: upload 10 Mbit/s 163.4 to 92.7 (-43 %), download 25 Mbit/s 88.6 to 61.8 (-30 %), download 100 Mbit/s 53.0 to 44.1 (-17 %), idle with 100 pings each second 24.5 to 14.0 million each second (-43 %). The rate and the ping are the same.
+- C2 on top of P74 still gives 16 to 26 % fewer instructions (5 runs, "clear"). So PF-4 and PF-37 gave C2 a gain of which the larger part was the source address.
+- The numbers of PF-1, PF-4, PF-32 and PF-37 are CPU time. On this Mac the thread moves between the two core types, and the same command gave 14.7 s and then 36.1 s for each GB at 10 Mbit/s. With P74 a full upload on Wi-Fi had 17 % more CPU time and 70 % less energy, because macOS moved the lighter thread to the efficiency cores. The lab now counts instructions and energy for the thread.
+- The socket has no peer: the interface queue does not stop its flow (PF-25, PF-32), and it gets no error of an ICMP answer (PF-26). When its address goes away, each send fails (as PF-27): the daemon tells the core each new address, and the core asks the kernel again each second and moves to a new socket by itself.
+
+Implication for Ombra Mac: P74 is in the core from `1fd722f`, on by default. C2 stays off, and its test (T11) has less value now.
+VERIFY (owner): T7 and T8 of `docs/LIVE-TESTS.md` have the checks (`fixed_address=true`, the line `Hn4dQs7V`).
 
 ---
 
