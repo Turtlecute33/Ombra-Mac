@@ -215,16 +215,23 @@ tunnel must come back with no new connect, if the relay still has it. If the lin
 work (a ping from another device shows the same exit address a moment before), record it: then the limit is too short.
 
 For the fixed address of the QUIC socket (core patch P74, DESIGN §16.9), after a connect on each network of step 1 and after
-each wake of step 2:
+each wake of step 2. No root is necessary:
 
 ```zsh
-sudo grep -c 'fixed_address=true' "/Library/Application Support/Ombra/ombrad.log"      # it goes up with each new socket
-sudo grep -c 'Hn4dQs7V' "/Library/Application Support/Ombra/ombrad.log"                # the moves that the core made by itself
+netstat -anv -p udp | grep app.ombra.mac      # the fourth column is the local address of the tunnel socket
 ```
 
-Pass: each new socket has `fixed_address=true`, and the leak lock line stays "Leak lock on" (the test "own packets" of
-DESIGN §5.7.6 sends from the same kind of socket). Record each line `Hn4dQs7V`: it tells a change of the address that the daemon
-did not tell. A line `fixed_address=false` is no fault: the kernel told no address for the interface at that moment.
+Pass: the local address is an address of this Mac with a port, and not `*` with a port. The column after it, the peer, is `*.*`.
+The leak lock line stays "Leak lock on" (the test "own packets" of DESIGN §5.7.6 sends from the same kind of socket). A local
+address `*` is no fault by itself: the kernel told no address for the interface at that moment.
+
+`ombrad.log` has only the ID of a warning or an error of the core. So the two lines of the core for this socket are only in
+the detailed log ("Keep detailed logs" in Settings): `Bf6pWz2R` with `fixed_address=true` for each new socket, and `Hn4dQs7V`
+for each move that the core made by itself, after a change of the address that the daemon did not tell. Record each one:
+
+```zsh
+sudo grep -c 'Hn4dQs7V' "/Library/Application Support/Ombra/detailed.log"
+```
 
 ### T8: a new Wi-Fi while connected (Record)
 

@@ -2006,7 +2006,7 @@ The owner asked two agent sessions for a performance pass (2027-01-01), and then
 | What | Before | After |
 |---|---|---|
 | Local address of the QUIC socket (core patch P74) | 0.0.0.0: macOS does the work for the source address again for each packet | The address that the kernel selects on the interface. If the kernel tells none: 0.0.0.0, as before |
-| A new address that the daemon does not tell | The kernel took the new address by itself | The core asks the kernel each second and moves to a new socket (log `Hn4dQs7V` of the core) |
+| A new address that the daemon does not tell | The kernel took the new address by itself | The core asks the kernel each second and moves to a new socket (line `Hn4dQs7V` of the core, only in the detailed log) |
 | The packet of the test "own packets" (§5.7.6) | A socket with 0.0.0.0 | The same kind of socket as the core has now (`sys/pf.rs` `send`, `source`) |
 | The reader while the tunnel has no room and the device is empty (§5.4) | A look for room each 4 ms | One check with `recv(MSG_PEEK)` (`would_block`), then it waits for the next packet |
 | The check of one place at a connect and at a pin | A copy of both lists (`Core::lists`) | `Core::knows_exit` and `Core::has_relay` read the lists of the core in place |
@@ -2021,6 +2021,7 @@ The owner asked two agent sessions for a performance pass (2027-01-01), and then
 - `pf` and the fixed address: the rules match the daemon by its group and `from any`. XNU finds the socket of a packet also when the socket has a fixed local address and no peer (`in_pcblookup_hash_exists`, read in the source of macOS 26). The test "own packets" now proves it on each lock.
 - Proofs: `scripts/test.zsh` passes its 23 checks. Reviews of the core patch and of the daemon and app changes by a second model found no defect that blocks.
 - No agent ran a part as root, through a real relay, or at a real change of the address. T7 and T8 have the checks for it.
+- After the owner installed 0.1.3 (2027-01-02, `brew upgrade ombra`), a look without root showed the socket of the running daemon with a fixed local address and no peer (`netstat -anv -p udp`), and a tunnel that carries traffic.
 
 ## 17. Open for the owner
 

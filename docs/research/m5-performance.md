@@ -640,7 +640,8 @@ Evidence (2027-01-01, the Ombra repo: `docs/research/lab-2027-01.md` and `docs/r
 - The socket has no peer: the interface queue does not stop its flow (PF-25, PF-32), and it gets no error of an ICMP answer (PF-26). When its address goes away, each send fails (as PF-27): the daemon tells the core each new address, and the core asks the kernel again each second and moves to a new socket by itself.
 
 Implication for Ombra Mac: P74 is in the core from `1fd722f`, on by default. C2 stays off, and its test (T11) has less value now.
-VERIFY (owner): T7 and T8 of `docs/LIVE-TESTS.md` have the checks (`fixed_address=true`, the line `Hn4dQs7V`).
+VERIFY (owner): T7 and T8 of `docs/LIVE-TESTS.md` have the checks (the local address of the socket in `netstat`, and the lines `Bf6pWz2R` and `Hn4dQs7V` of the detailed log).
+Verified on 2027-01-02, after the owner installed 0.1.3 with Homebrew: `netstat -anv -p udp` shows one UDP socket of the daemon, with an address of this Mac as its local address and no peer, and the tunnel carries traffic. No other test of T7 ran.
 
 ---
 

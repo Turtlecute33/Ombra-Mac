@@ -54,6 +54,9 @@ say so too. An agent ran `scripts/release.zsh` by this order.
 **Fourth release: 0.1.3 (build 12), 2027-01-02.** The owner ordered it for the results of a performance pass (DESIGN §16.9), again
 before the "Must" tests, and its notes say so too. An agent ran `scripts/release.zsh` by this order. The next release needs the
 "Must" tests.
+The owner installed it on the same night with `brew upgrade ombra`. An agent cannot do that: `sudo` cannot ask for a password from
+an agent shell, and Homebrew quits the app before it fails. `ombrad.log` has no line of the core below a warning, so a check of the
+core needs the detailed log or a look from outside, as `netstat -anv -p udp` for the local address of the tunnel socket.
 
 **The UI was made new on 2026-12-25** (E10, E11, UI part 0). The owner refused the first try of that day, so do not go back to
 a small window, a route in one line, or info buttons.
